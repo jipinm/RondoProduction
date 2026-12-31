@@ -114,14 +114,19 @@ const EventsPage: React.FC = () => {
   const { convertAmount, hasConversion: hasConversionForCurrency, isLoading: currencyLoading } = useMultiCurrencyConversion(allTicketCurrencies, selectedCurrencyCode);
 
   // Build event entries for markup resolution (de-duplicated by context inside the hook)
-  const eventListEntries = useMemo(() => events.map(e => ({
-    event_id: e.event_id,
-    sport_type: e.sport_type,
-    tournament_id: e.tournament_id,
-    hometeam_id: e.hometeam_id,
-  })), [events]);
+  const eventListEntries = useMemo(() => events.flatMap(e => {
+    const eventSportType = e.sport_type || sport_type;
+    return eventSportType
+      ? [{
+          event_id: e.event_id,
+          sport_type: eventSportType,
+          tournament_id: e.tournament_id,
+          hometeam_id: e.hometeam_id,
+        }]
+      : [];
+  }), [events, sport_type]);
 
-  const { markupsByEvent, loading: markupLoading } = useEventsListMarkup(sport_type === 'soccer' ? eventListEntries : []);
+  const { markupsByEvent, loading: markupLoading } = useEventsListMarkup(eventListEntries);
 
   // Console log the team credentials API usage for debugging
   React.useEffect(() => {
@@ -521,6 +526,14 @@ const EventsPage: React.FC = () => {
                 {getFilteredAndSortedEvents().map(event => {
                   const eventDate = formatDate(event.date_start);
                   const formattedEventDate = formatEventDate(event);
+                  const nativePrices = eventMinPrices.get(event.event_id);
+                  const hasNativeMinimumPrice = nativePrices
+                    ? Object.values(nativePrices).some(price => Number.isFinite(price) && price > 0)
+                    : false;
+                  const hasPriceToDisplay =
+                    (event.min_ticket_price_eur ?? 0) > 0 ||
+                    hasNativeMinimumPrice ||
+                    (minPricesLoading && !eventMinPrices.has(event.event_id));
 
                   return (
                     <div key={event.event_id} className={styles.eventCard}>
@@ -561,7 +574,7 @@ const EventsPage: React.FC = () => {
 
                         {/* Price Column */}
                         <div className={styles.priceColumn}>
-                          {(event.min_ticket_price_eur ?? 0) > 0 && (
+                          {hasPriceToDisplay && (
                             !priceReady ? (
                               <div className={styles.skeletonPriceLabel}></div>
                             ) : formatPrice(event) ? (

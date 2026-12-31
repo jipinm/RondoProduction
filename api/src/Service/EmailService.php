@@ -57,9 +57,13 @@ class EmailService
             return null;
         }
 
-        $subject = $this->interpolate($tpl['subject'],   $vars);
-        $html    = $this->interpolate($tpl['body_html'], $vars);
-        $text    = $this->interpolate($tpl['body_text'], $vars);
+        $subject = $this->interpolate($tpl['subject'], $vars);
+        $htmlVars = [];
+        foreach ($vars as $key => $value) {
+            $htmlVars[$key] = htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        }
+        $html = $this->interpolate($tpl['body_html'], $htmlVars);
+        $text = $this->interpolate($tpl['body_text'], $vars);
 
         return ['subject' => $subject, 'html' => $html, 'text' => $text];
     }
@@ -80,7 +84,7 @@ class EmailService
         $this->sendGridApiKey = $_ENV['SENDGRID_API_KEY'] ?? '';
         $this->fromEmail      = $_ENV['MAIL_FROM_EMAIL']  ?? 'noreply@rondosportstickets.com';
         $this->fromName       = $_ENV['MAIL_FROM_NAME']   ?? 'Rondo Sport';
-        $this->frontendUrl    = rtrim($_ENV['FRONTEND_URL'] ?? 'https://rondosportstickets.com', '/');
+        $this->frontendUrl    = rtrim($_ENV['FRONTEND_URL'] ?? 'https://www.rondosportstravel.com', '/');
     }
 
     private function dispatch(Mail $mail): bool
@@ -100,7 +104,6 @@ class EmailService
 
             $this->logger->error('SendGrid rejected email', [
                 'status_code' => $response->statusCode(),
-                'body'        => $response->body(),
             ]);
             return false;
         } catch (\Exception $e) {
@@ -109,9 +112,55 @@ class EmailService
         }
     }
 
+    public function sendLifecycleNotification(
+        string $eventKey,
+        string|array $recipients,
+        array $vars,
+        string $recipientName = 'Valued Customer'
+    ): bool {
+        $tpl = $this->renderTemplate($eventKey, $vars);
+        if ($tpl === null) {
+            $this->logger->warning('Lifecycle email template unavailable', ['event_key' => $eventKey]);
+            return false;
+        }
+        if (!$recipients) {
+            $this->logger->error('Lifecycle email has no recipient', ['event_key' => $eventKey]);
+            return false;
+        }
+        $mail = new Mail();
+        $mail->setFrom($this->fromEmail, $this->fromName);
+        $hasRecipient = false;
+        foreach (array_unique(array_map('strtolower', (array)$recipients)) as $recipient) {
+            try {
+                $mail->addTo($recipient, $recipientName);
+                $hasRecipient = true;
+            } catch (\Throwable $e) {
+                // One bad address must not stop the other recipients or the rest of the queue
+                $this->logger->error('Skipped invalid email address', ['event_key' => $eventKey]);
+            }
+        }
+        if (!$hasRecipient) {
+            return false;
+        }
+        $mail->setSubject($tpl['subject']);
+        $mail->addContent('text/html', $tpl['html']);
+        $mail->addContent('text/plain', $tpl['text']);
+        return $this->dispatch($mail);
+    }
+
     public function sendBookingConfirmation(array $bookingData): bool
     {
         try {
+            $supplierAccepted = (string)($bookingData['supplier_booking_status'] ?? '') === 'accepted'
+                || !empty($bookingData['api_booking_id']);
+            $paymentCaptured = in_array((string)($bookingData['customer_payment_status'] ?? ''), ['captured', 'completed'], true)
+                || (string)($bookingData['payment_status'] ?? '') === 'completed';
+            if (!$supplierAccepted || !$paymentCaptured) {
+                $this->logger->info('Booking confirmation email suppressed until supplier acceptance and payment capture', [
+                    'booking_id' => $bookingData['booking_id'] ?? null
+                ]);
+                return false;
+            }
             $customerFullName = trim(
                 ($bookingData['customer_first_name'] ?? '') . ' ' .
                 ($bookingData['customer_last_name']  ?? '')
@@ -196,7 +245,7 @@ class EmailService
                 $html = '<!DOCTYPE html><html><body style="margin:0;padding:0;font-family:sans-serif;background:#F7F7F7;">'
                     . '<div style="max-width:600px;margin:40px auto;background:#fff;border-radius:12px;overflow:hidden;">'
                     . '<div style="background:#245388;padding:1rem 1.5rem;text-align:center;">'
-                    . '<img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:44px;max-width:170px;display:inline-block;" />'
+                    . '<img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:44px;max-width:170px;display:inline-block;" />'
                     . '</div>'
                     . '<div style="padding:2rem;color:#1C191D;">'
                     . '<h2>Verify your email address</h2>'
@@ -211,7 +260,7 @@ class EmailService
                     . '<p>If you did not create an account, you can safely ignore this email.</p>'
                     . '</div>'
                     . '<div style="background:#245388;padding:1rem;text-align:center;">'
-                    . '<img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:32px;max-width:130px;display:inline-block;margin-bottom:.35rem;" /><br>'
+                    . '<img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:32px;max-width:130px;display:inline-block;margin-bottom:.35rem;" /><br>'
                     . '<span style="color:rgba(255,255,255,.8);font-size:.8rem;">Rondo Sports Travel</span>'
                     . '</div>'
                     . '</div>'
@@ -265,7 +314,7 @@ class EmailService
                 $html = '<!DOCTYPE html><html><body style="margin:0;padding:0;font-family:sans-serif;background:#F7F7F7;">'
                     . '<div style="max-width:600px;margin:40px auto;background:#fff;border-radius:12px;overflow:hidden;">'
                     . '<div style="background:#245388;padding:1rem 1.5rem;text-align:center;">'
-                    . '<img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:44px;max-width:170px;display:inline-block;" />'
+                    . '<img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:44px;max-width:170px;display:inline-block;" />'
                     . '</div>'
                     . '<div style="background:linear-gradient(135deg,#245388 0%,#83ACDC 100%);padding:2rem;text-align:center;">'
                     . '<h1 style="margin:0;color:#fff;font-size:1.75rem;font-weight:700;">Welcome to Rondo Sport!</h1>'
@@ -286,7 +335,7 @@ class EmailService
                     . '<p style="color:#808080;font-size:.9rem;">If you did not create this account, please contact our support team immediately.</p>'
                     . '</div>'
                     . '<div style="background:#245388;padding:1rem;text-align:center;">'
-                    . '<img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:32px;max-width:130px;display:inline-block;margin-bottom:.35rem;" /><br>'
+                    . '<img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:32px;max-width:130px;display:inline-block;margin-bottom:.35rem;" /><br>'
                     . '<span style="color:rgba(255,255,255,.8);font-size:.8rem;">Rondo Sports Travel</span>'
                     . '</div>'
                     . '</div>'
@@ -353,7 +402,7 @@ class EmailService
                 $html = '<!DOCTYPE html><html><body style="margin:0;padding:0;font-family:sans-serif;background:#F7F7F7;">'
                     . '<div style="max-width:600px;margin:40px auto;background:#fff;border-radius:12px;overflow:hidden;">'
                     . '<div style="background:#245388;padding:1rem 1.5rem;text-align:center;">'
-                    . '<img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:44px;max-width:170px;display:inline-block;" />'
+                    . '<img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:44px;max-width:170px;display:inline-block;" />'
                     . '</div>'
                     . '<div style="padding:2rem;color:#1C191D;">'
                     . '<h2>Reset your password</h2>'
@@ -368,7 +417,7 @@ class EmailService
                     . 'you can safely ignore this email — your password will not be changed.</p>'
                     . '</div>'
                     . '<div style="background:#245388;padding:1rem;text-align:center;">'
-                    . '<img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:32px;max-width:130px;display:inline-block;margin-bottom:.35rem;" /><br>'
+                    . '<img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:32px;max-width:130px;display:inline-block;margin-bottom:.35rem;" /><br>'
                     . '<span style="color:rgba(255,255,255,.8);font-size:.8rem;">Rondo Sports Travel</span>'
                     . '</div>'
                     . '</div>'
@@ -424,7 +473,7 @@ class EmailService
                 $html = '<!DOCTYPE html><html><body style="margin:0;padding:0;font-family:sans-serif;background:#F7F7F7;">'
                     . '<div style="max-width:600px;margin:40px auto;background:#fff;border-radius:12px;overflow:hidden;">'
                     . '<div style="background:#245388;padding:1rem 1.5rem;text-align:center;">'
-                    . '<img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:44px;max-width:170px;display:inline-block;" />'
+                    . '<img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:44px;max-width:170px;display:inline-block;" />'
                     . '</div>'
                     . '<div style="padding:2rem;color:#1C191D;">'
                     . '<h2>Verify your new email address</h2>'
@@ -441,7 +490,7 @@ class EmailService
                     . 'please contact support immediately.</p>'
                     . '</div>'
                     . '<div style="background:#245388;padding:1rem;text-align:center;">'
-                    . '<img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:32px;max-width:130px;display:inline-block;margin-bottom:.35rem;" /><br>'
+                    . '<img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:32px;max-width:130px;display:inline-block;margin-bottom:.35rem;" /><br>'
                     . '<span style="color:rgba(255,255,255,.8);font-size:.8rem;">Rondo Sports Travel</span>'
                     . '</div>'
                     . '</div>'
@@ -702,7 +751,7 @@ class EmailService
     <div class="container">
         <div class="email-card">
             <div style="background:#245388;padding:1rem 1.5rem;text-align:center;">
-                <img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:44px;max-width:170px;display:inline-block;" />
+                <img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:44px;max-width:170px;display:inline-block;" />
             </div>
             <div class="header">
                 <div class="success-icon">✓</div>
@@ -822,7 +871,7 @@ class EmailService
             </div>
             
             <div class="footer">
-                <img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:140px;display:inline-block;margin-bottom:.5rem;" /><br>
+                <img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:140px;display:inline-block;margin-bottom:.5rem;" /><br>
                 <p>&copy; ' . date('Y') . ' <span class="company-name">Rondo Sports Travel</span>. All rights reserved.</p>
                 <p>This is an automated message. Please do not reply to this email.</p>
             </div>

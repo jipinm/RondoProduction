@@ -156,7 +156,7 @@ class CustomerETicketController
                 'error' => $e->getMessage()
             ]);
 
-            return $this->errorResponse($response, $e->getMessage(), 500);
+            return $this->errorResponse($response, $e->getMessage(), $e->getCode() === 403 ? 403 : 500);
         }
     }
 
@@ -212,7 +212,7 @@ class CustomerETicketController
                 'error' => $e->getMessage()
             ]);
 
-            return $this->errorResponse($response, $e->getMessage(), 500);
+            return $this->errorResponse($response, $e->getMessage(), $e->getCode() === 403 ? 403 : 500);
         }
     }
 

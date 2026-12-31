@@ -53,7 +53,6 @@ class AuthMiddleware implements MiddlewareInterface
             
             if (!str_starts_with($authHeader, 'Bearer ')) {
                 $this->logger->warning('Invalid Authorization header format', [
-                    'header' => substr($authHeader, 0, 20) . '...',
                     'uri' => $request->getUri()->getPath()
                 ]);
                 
@@ -71,8 +70,7 @@ class AuthMiddleware implements MiddlewareInterface
             
             if (!$payload) {
                 $this->logger->warning('Invalid or expired token', [
-                    'uri' => $request->getUri()->getPath(),
-                    'token_preview' => substr($token, 0, 20) . '...'
+                    'uri' => $request->getUri()->getPath()
                 ]);
                 
                 return $this->unauthorizedResponse('Invalid or expired token');
@@ -82,6 +80,15 @@ class AuthMiddleware implements MiddlewareInterface
             if (($payload['type'] ?? '') !== 'access') {
                 $this->logger->warning('Wrong token type used for authentication', [
                     'token_type' => $payload['type'] ?? 'unknown',
+                    'uri' => $request->getUri()->getPath()
+                ]);
+                
+                return $this->unauthorizedResponse('Invalid token type');
+            }
+            
+            // Customer tokens share the signing key but carry no admin user id
+            if (empty($payload['user_id'])) {
+                $this->logger->warning('Non-admin token used for admin authentication', [
                     'uri' => $request->getUri()->getPath()
                 ]);
                 
@@ -129,7 +136,6 @@ class AuthMiddleware implements MiddlewareInterface
             // Log successful authentication (debug level to avoid spam)
             $this->logger->debug('Successful authentication', [
                 'user_id' => $user['id'],
-                'email' => $user['email'],
                 'role' => $user['role'],
                 'uri' => $request->getUri()->getPath(),
                 'method' => $request->getMethod()
@@ -140,7 +146,6 @@ class AuthMiddleware implements MiddlewareInterface
         } catch (\Exception $e) {
             $this->logger->error('Authentication middleware error', [
                 'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
                 'uri' => $request->getUri()->getPath()
             ]);
             

@@ -54,6 +54,13 @@ export class StaticPagesService {
   async getFAQ(): Promise<StaticPage | null> {
     return this.getPageByKey('faq');
   }
+
+  /**
+   * Get the How We Work page
+   */
+  async getHowWeWork(): Promise<StaticPage | null> {
+    return this.getPageByKey('how-we-work');
+  }
 }
 
 // Export singleton instance

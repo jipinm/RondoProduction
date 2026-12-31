@@ -25,7 +25,7 @@ RewriteRule ^ index.html [L]
     # Referrer policy
     Header always set Referrer-Policy "strict-origin-when-cross-origin"
     # Content Security Policy
-    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.stripe.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; connect-src 'self' https://api.rondosportstickets.com https://api.xs2event.com https://cdn.xs2event.com https://api.frankfurter.app https://api.stripe.com; frame-src https://js.stripe.com https://hooks.stripe.com;"
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.stripe.com https://static.cloudflareinsights.com https://www.googletagmanager.com https://googleads.g.doubleclick.net https://www.googleadservices.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; connect-src 'self' https://api.rondosportstravel.com https://api.xs2event.com https://cdn.xs2event.com https://api.frankfurter.app https://api.stripe.com https://cloudflareinsights.com https://www.googletagmanager.com https://www.google.com https://ad.doubleclick.net https://www.google-analytics.com https://analytics.google.com; frame-src https://js.stripe.com https://hooks.stripe.com https://www.googletagmanager.com;"
     # Remove server signature
     Header unset Server
     Header unset X-Powered-By

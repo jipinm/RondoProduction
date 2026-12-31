@@ -1,10 +1,11 @@
 # Environment files (never commit credentials)
-.env
-.env.dev
-.env.local
-.env.production
-.env.development
-.env.*.local
+# Block .env files in api directory only (temporarily disabled for local dev)
+# api/.env
+# api/.env.dev
+# api/.env.local
+# api/.env.production
+# api/.env.development
+# api/.env.*.local
 
 # Dependencies
 node_modules/
@@ -48,3 +49,7 @@ api/backups/
 
 # Test artifacts
 api/cgi-bin/
+api/public/images/banners.zip
+api/.env
+api/.env.production
+admin/.env

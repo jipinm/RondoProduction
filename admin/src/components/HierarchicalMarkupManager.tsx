@@ -11,6 +11,7 @@ import {
   type MarkupType,
   type MarkupLevel,
 } from '../services/markupRuleService';
+import { apiClient } from '../services/api-client';
 import { displaySettingsService } from '../services/displaySettingsService';
 import styles from './HierarchicalMarkupManager.module.css';
 
@@ -32,6 +33,13 @@ interface Sport {
   name: string;
   has_teams: boolean;
 }
+
+interface SportApiItem extends Partial<Sport> {
+  sport_id?: string;
+  slug?: string;
+}
+
+type SportsApiResponse = { sports?: SportApiItem[]; data?: SportApiItem[] } | SportApiItem[];
 
 interface Tournament {
   tournament_id: string;
@@ -165,41 +173,32 @@ const HierarchicalMarkupManager: React.FC = () => {
   // Fetch sports from API
   const fetchSports = useCallback(async () => {
     try {
-      const baseUrl = import.meta.env.VITE_XS2EVENT_BASE_URL || 'https://testapi.xs2event.com';
-      const apiKey = import.meta.env.VITE_XS2EVENT_API_KEY;
-
-      const response = await fetch(`${baseUrl}/v1/sports`, {
-        headers: { 'Accept': 'application/json', 'X-Api-Key': apiKey },
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        // The API may return sports under different keys: data.sports, data.data, or data itself
-        const rawSports: any[] = data.sports || data.data || (Array.isArray(data) ? data : []);
-        if (rawSports.length > 0) {
-          const fetchedSports: Sport[] = rawSports
-            .map((s: any) => {
-              // API returns { sport_id: "soccer" } — also handle legacy { sport_type, slug, name }
-              const sportId: string = s.sport_id || s.sport_type || s.slug || s.name?.toLowerCase()?.replace(/\s+/g, '_') || '';
-              const knownMatch = KNOWN_SPORTS.find(k => k.sport_type === sportId);
-              // Build a human-readable name: prefer API name field, then KNOWN_SPORTS name,
-              // then title-case the sport_id (e.g. "icehockey" -> "Icehockey")
-              const displayName: string = s.name || knownMatch?.name
-                || sportId.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-              return {
-                sport_type: sportId,
-                name: displayName,
-                has_teams: s.has_teams ?? knownMatch?.has_teams ?? true,
-              };
-            })
-            // Only include sports that are in the KNOWN_SPORTS whitelist.
-            // XS2Event exposes sub-types like "nba", "nfl", "formula1" as separate
-            // sport_ids alongside their parent types ("basketball", "motorsport").
-            // Allowing all of them through creates duplicate/confusing entries.
-            .filter((s) => s.sport_type && s.name && KNOWN_SPORTS.some(k => k.sport_type === s.sport_type));
-          if (fetchedSports.length > 0) {
-            setSports(fetchedSports);
-          }
+      const data = await apiClient.get<SportsApiResponse>('/v1/sports');
+      // The API may return sports under different keys: data.sports, data.data, or data itself
+      const rawSports = Array.isArray(data) ? data : data.sports || data.data || [];
+      if (rawSports.length > 0) {
+        const fetchedSports: Sport[] = rawSports
+          .map((s) => {
+            // API returns { sport_id: "soccer" } — also handle legacy { sport_type, slug, name }
+            const sportId: string = s.sport_id || s.sport_type || s.slug || s.name?.toLowerCase()?.replace(/\s+/g, '_') || '';
+            const knownMatch = KNOWN_SPORTS.find(k => k.sport_type === sportId);
+            // Build a human-readable name: prefer API name field, then KNOWN_SPORTS name,
+            // then title-case the sport_id (e.g. "icehockey" -> "Icehockey")
+            const displayName: string = s.name || knownMatch?.name
+              || sportId.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+            return {
+              sport_type: sportId,
+              name: displayName,
+              has_teams: s.has_teams ?? knownMatch?.has_teams ?? true,
+            };
+          })
+          // Only include sports that are in the KNOWN_SPORTS whitelist.
+          // XS2Event exposes sub-types like "nba", "nfl", "formula1" as separate
+          // sport_ids alongside their parent types ("basketball", "motorsport").
+          // Allowing all of them through creates duplicate/confusing entries.
+          .filter((s) => s.sport_type && s.name && KNOWN_SPORTS.some(k => k.sport_type === s.sport_type));
+        if (fetchedSports.length > 0) {
+          setSports(fetchedSports);
         }
       }
     } catch (err) {
@@ -212,25 +211,16 @@ const HierarchicalMarkupManager: React.FC = () => {
   const fetchTournaments = useCallback(async (sportType: string) => {
     setLoading(true);
     try {
-      const baseUrl = import.meta.env.VITE_XS2EVENT_BASE_URL || 'https://testapi.xs2event.com';
-      const apiKey = import.meta.env.VITE_XS2EVENT_API_KEY;
-
       // Only append the active-season for soccer. Soccer uses a slash-format
       // season ("26/27"). Rugby, basketball, cricket and other sports use
       // calendar-year formats — sending the soccer slash format returns 0
       // results from XS2Event.
-      let tournamentUrl = `${baseUrl}/v1/tournaments?sport_type=${sportType}&page_size=100`;
+      const params = new URLSearchParams({ sport_type: sportType, page_size: '100' });
       if (sportType === 'soccer') {
-        tournamentUrl += `&season=${encodeURIComponent(getEffectiveSeason())}`;
+        params.set('season', getEffectiveSeason());
       }
 
-      const response = await fetch(
-        tournamentUrl,
-        { headers: { 'Accept': 'application/json', 'X-Api-Key': apiKey } }
-      );
-
-      if (!response.ok) throw new Error('Failed to fetch tournaments');
-      const data = await response.json();
+      const data = await apiClient.get<{ tournaments?: Tournament[] }>(`/v1/tournaments?${params}`);
       setTournaments(data.tournaments || []);
     } catch (err: any) {
       console.error('Error fetching tournaments:', err);
@@ -245,18 +235,14 @@ const HierarchicalMarkupManager: React.FC = () => {
   const fetchTeams = useCallback(async (sportType: string, tournamentId: string) => {
     setLoading(true);
     try {
-      const baseUrl = import.meta.env.VITE_XS2EVENT_BASE_URL || 'https://testapi.xs2event.com';
-      const apiKey = import.meta.env.VITE_XS2EVENT_API_KEY;
-
       // season is NOT sent to /v1/teams — XS2Event returns 400 for unknown params.
       // Teams are implicitly season-scoped via tournament_id.
-      const response = await fetch(
-        `${baseUrl}/v1/teams?sport_type=${sportType}&tournament_id=${tournamentId}&page_size=100`,
-        { headers: { 'Accept': 'application/json', 'X-Api-Key': apiKey } }
-      );
-
-      if (!response.ok) throw new Error('Failed to fetch teams');
-      const data = await response.json();
+      const params = new URLSearchParams({
+        sport_type: sportType,
+        tournament_id: tournamentId,
+        page_size: '100',
+      });
+      const data = await apiClient.get<{ teams?: Team[] }>(`/v1/teams?${params}`);
       setTeams(data.teams || []);
     } catch (err: any) {
       console.error('Error fetching teams:', err);
@@ -270,18 +256,11 @@ const HierarchicalMarkupManager: React.FC = () => {
   const fetchEvents = useCallback(async (tournamentId: string, teamId?: string) => {
     setLoading(true);
     try {
-      const baseUrl = import.meta.env.VITE_XS2EVENT_BASE_URL || 'https://testapi.xs2event.com';
-      const apiKey = import.meta.env.VITE_XS2EVENT_API_KEY;
-
-      let url = `${baseUrl}/v1/events?tournament_id=${tournamentId}&page_size=100`;
-      if (teamId) url += `&team_id=${teamId}`;
-
-      const response = await fetch(url, {
-        headers: { 'Accept': 'application/json', 'X-Api-Key': apiKey },
-      });
-
-      if (!response.ok) throw new Error('Failed to fetch events');
-      const data = await response.json();
+      const params = new URLSearchParams({ tournament_id: tournamentId, page_size: '100' });
+      if (teamId) params.set('team_id', teamId);
+      const data = await apiClient.get<{ events?: XS2Event[]; data?: { events?: XS2Event[] } }>(
+        `/v1/events?${params}`
+      );
       setEvents(data.events || data.data?.events || []);
     } catch (err: any) {
       console.error('Error fetching events:', err);
@@ -333,15 +312,10 @@ const HierarchicalMarkupManager: React.FC = () => {
   const fetchTickets = useCallback(async (eventId: string) => {
     setLoading(true);
     try {
-      const baseUrl = import.meta.env.VITE_XS2EVENT_BASE_URL || 'https://testapi.xs2event.com';
-      const apiKey = import.meta.env.VITE_XS2EVENT_API_KEY;
-
-      const response = await fetch(`${baseUrl}/v1/tickets?event_id=${eventId}`, {
-        headers: { 'Accept': 'application/json', 'X-Api-Key': apiKey },
-      });
-
-      if (!response.ok) throw new Error('Failed to fetch tickets');
-      const data = await response.json();
+      const params = new URLSearchParams({ event_id: eventId });
+      const data = await apiClient.get<{ tickets?: XS2Ticket[]; data?: { tickets?: XS2Ticket[] } }>(
+        `/v1/tickets?${params}`
+      );
       const ticketList = data.tickets || data.data?.tickets || [];
       setTickets(ticketList);
       // Fetch USD exchange rates for the ticket currencies

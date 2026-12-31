@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace XS2EventProxy\Service;
 
 use GuzzleHttp\Client;
-use GuzzleHttp\Exception\RequestException;
+use GuzzleHttp\Exception\GuzzleException;
 use Psr\Log\LoggerInterface;
 use XS2EventProxy\Repository\BookingRepository;
 use XS2EventProxy\Exception\ApiException;
@@ -21,6 +21,10 @@ class ETicketService
     private const TICKET_CHECK_CACHE_TTL = 300; // 5 minutes
     private const MAX_DOWNLOAD_RETRIES = 3;
 
+    private const CLOSED_MESSAGE = 'This booking has been cancelled or refunded, so its tickets are no longer available.';
+
+    private BookingNotificationService $notifications;
+
     public function __construct(
         private LoggerInterface $logger,
         private BookingRepository $bookingRepository,
@@ -29,6 +33,7 @@ class ETicketService
         private string $xs2eventApiKey
     ) {
         $this->xs2eventBaseUrl = rtrim($xs2eventBaseUrl, '/');
+        $this->notifications = new BookingNotificationService($bookingRepository);
     }
 
     /**
@@ -108,6 +113,15 @@ class ETicketService
                 throw new ApiException('Booking not found', 404);
             }
 
+            if (BookingNotificationService::isClosed($booking)) {
+                return [
+                    'available' => false,
+                    'status' => 'cancelled',
+                    'message' => self::CLOSED_MESSAGE,
+                    'booking_id' => $bookingId
+                ];
+            }
+
             // If no XS2Event booking ID, tickets can't be available
             if (empty($booking['api_booking_id'])) {
                 return [
@@ -130,30 +144,30 @@ class ETicketService
                 ];
             }
 
-            // Fetch latest ticket data from XS2Event
-            $ticketData = $this->fetchTicketsFromXS2Event($booking['api_booking_id']);
+            if ($booking['eticket_status'] !== 'external') {
+                $status = $this->refreshTickets([$booking])[$bookingId];
+                $booking = $this->bookingRepository->getBookingById($bookingId);
+            } else {
+                $status = 'external';
+            }
 
-            if (!empty($ticketData['tickets'])) {
-                // Update local database with ticket URLs
-                $this->updateTicketStatus($bookingId, 'available', $ticketData);
-
+            if ($status === 'available') {
                 return [
                     'available' => true,
                     'status' => 'available',
-                    'eticket_urls' => $ticketData['tickets'],
-                    'zip_download_url' => $ticketData['zip_url'] ?? null,
+                    'eticket_urls' => json_decode((string)$booking['eticket_urls'], true),
+                    'eticket_available_date' => $booking['eticket_available_date'],
                     'download_count' => (int)$booking['download_count'],
                     'booking_id' => $bookingId
                 ];
             }
 
-            // Tickets not yet available
-            $this->updateTicketStatus($bookingId, 'processing', null);
-
             return [
                 'available' => false,
-                'status' => 'processing',
-                'message' => 'Tickets are being processed and will be available soon',
+                'status' => $status,
+                'message' => $status === 'external'
+                    ? 'Your tickets are delivered directly by the event organiser.'
+                    : 'Tickets are being processed. We will email you when they are ready.',
                 'booking_id' => $bookingId
             ];
 
@@ -165,7 +179,7 @@ class ETicketService
                 'error' => $e->getMessage()
             ]);
 
-            throw new ApiException('Failed to check ticket availability: ' . $e->getMessage(), 500);
+            throw new ApiException('Ticket status is temporarily unavailable. Please try again later.', 500);
         }
     }
 
@@ -187,6 +201,10 @@ class ETicketService
                 throw new ApiException('Booking not found', 404);
             }
 
+            if (BookingNotificationService::isClosed($booking)) {
+                throw new ApiException(self::CLOSED_MESSAGE, 403);
+            }
+
             if (empty($booking['api_booking_id'])) {
                 throw new ApiException('Tickets not available - booking not synchronized', 400);
             }
@@ -197,22 +215,23 @@ class ETicketService
                 'order_item_id'    => $orderItemId
             ]);
 
-            // Build download URL using bookingorder_id (not api_booking_id)
-            $apiUrl = $this->xs2eventBaseUrl . '/v1/etickets/download/' .
-                     urlencode($bookingorderId) . '/' .
-                     urlencode($orderItemId) . '/url/' .
-                     $downloadUrl;
+            // Only files that belong to this booking may be downloaded
+            $ticket = null;
+            foreach (json_decode((string)$booking['eticket_urls'], true) ?: [] as $candidate) {
+                if (
+                    $candidate['bookingorder_id'] === $bookingorderId
+                    && $candidate['orderitem_id'] === $orderItemId
+                    && $candidate['download_link'] === $downloadUrl
+                ) {
+                    $ticket = $candidate;
+                    break;
+                }
+            }
+            if ($ticket === null) {
+                throw new ApiException('Ticket not found for this booking', 404);
+            }
 
-            // Download file from XS2Event
-            $response = $this->httpClient->get($apiUrl, [
-                'headers' => $this->getXS2EventHeaders(),
-                'timeout' => 60,
-                'stream' => true
-            ]);
-
-            // Read file content
-            $fileContent = $response->getBody()->getContents();
-            $contentType = $response->getHeaderLine('Content-Type') ?: 'application/pdf';
+            $fileContent = $this->downloadTicketFile($ticket);
             $filename = "ticket-{$booking['booking_reference']}-{$orderItemId}.pdf";
 
             // Log successful download
@@ -221,11 +240,11 @@ class ETicketService
             return [
                 'content' => $fileContent,
                 'filename' => $filename,
-                'mime_type' => $contentType,
+                'mime_type' => 'application/pdf',
                 'size' => strlen($fileContent)
             ];
 
-        } catch (RequestException $e) {
+        } catch (GuzzleException $e) {
             $this->logger->error('Failed to download single ticket', [
                 'booking_id' => $bookingId,
                 'order_item_id' => $orderItemId,
@@ -234,7 +253,7 @@ class ETicketService
 
             $this->logDownloadAttempt($bookingId, false, $e->getMessage());
 
-            throw new ApiException('Failed to download ticket: ' . $e->getMessage(), 500);
+            throw new ApiException('Your ticket could not be downloaded right now. Please try again later.', 502);
         }
     }
 
@@ -253,6 +272,10 @@ class ETicketService
                 throw new ApiException('Booking not found', 404);
             }
 
+            if (BookingNotificationService::isClosed($booking)) {
+                throw new ApiException(self::CLOSED_MESSAGE, 403);
+            }
+
             if (empty($booking['api_booking_id'])) {
                 throw new ApiException('Tickets not available - booking not synchronized', 400);
             }
@@ -266,40 +289,15 @@ class ETicketService
                 'api_booking_id' => $booking['api_booking_id']
             ]);
 
-            // Check if we have a cached ZIP URL
-            $zipUrl = $booking['zip_download_url'];
-
-            if (empty($zipUrl)) {
-                // Resolve bookingorder_id from XS2Event — required for the ZIP endpoint
-                $ticketData = $this->fetchTicketsFromXS2Event($booking['api_booking_id']);
-                $bookingorderId = $ticketData['bookingorder_id'] ?? null;
-
-                if (empty($bookingorderId)) {
-                    throw new ApiException('Booking order not yet available for ZIP download', 404);
-                }
-
-                // Fetch temporary ZIP CDN URL from XS2Event
-                $zipUrl = $this->getZipDownloadUrl($bookingorderId);
-
-                if (empty($zipUrl)) {
-                    throw new ApiException('ZIP download URL not available', 404);
-                }
-
-                // Update database with ZIP URL
-                $this->bookingRepository->update($bookingId, [
-                    'zip_download_url' => $zipUrl
-                ]);
+            // Tickets can be reissued, so prefer the current files over the stored list
+            $orders = $this->fetchBookingOrders([$booking['api_booking_id']]);
+            $tickets = $this->summariseOrders($orders[$booking['api_booking_id']] ?? [])['tickets']
+                ?: (json_decode((string)$booking['eticket_urls'], true) ?: []);
+            if (!$tickets) {
+                throw new ApiException('Tickets are not yet available for download', 400);
             }
 
-            // Download ZIP file
-            $response = $this->httpClient->get($zipUrl, [
-                'headers' => $this->getXS2EventHeaders(),
-                'timeout' => 120, // Longer timeout for ZIP files
-                'stream' => true
-            ]);
-
-            $fileContent = $response->getBody()->getContents();
-            $contentType = $response->getHeaderLine('Content-Type') ?: 'application/zip';
+            $fileContent = $this->buildZip($tickets, (string)$booking['booking_reference']);
             $filename = "tickets-{$booking['booking_reference']}.zip";
 
             // Log successful download
@@ -308,11 +306,11 @@ class ETicketService
             return [
                 'content' => $fileContent,
                 'filename' => $filename,
-                'mime_type' => $contentType,
+                'mime_type' => 'application/zip',
                 'size' => strlen($fileContent)
             ];
 
-        } catch (RequestException $e) {
+        } catch (GuzzleException $e) {
             $this->logger->error('Failed to download ticket ZIP', [
                 'booking_id' => $bookingId,
                 'error' => $e->getMessage()
@@ -320,7 +318,7 @@ class ETicketService
 
             $this->logDownloadAttempt($bookingId, false, $e->getMessage());
 
-            throw new ApiException('Failed to download tickets: ' . $e->getMessage(), 500);
+            throw new ApiException('Your tickets could not be downloaded right now. Please try again later.', 502);
         }
     }
 
@@ -393,152 +391,172 @@ class ETicketService
     }
 
     /**
-     * Get ticket URLs from XS2Event API
-     * 
-     * @param string $apiBookingId XS2Event booking ID
-     * @return array Ticket URLs and metadata
+     * Check the supplier for finished tickets, store the result and notify customers.
+     *
+     * @param array $bookings Bookings with at least id and api_booking_id
+     * @return array<int, string> Local booking ID => available | external | processing
+     * @throws GuzzleException When the supplier cannot be reached; nothing is changed
      */
-    public function getTicketUrls(string $apiBookingId): array
+    public function refreshTickets(array $bookings): array
     {
-        return $this->fetchTicketsFromXS2Event($apiBookingId);
+        $orders = $this->fetchBookingOrders(array_column($bookings, 'api_booking_id'));
+        $results = [];
+        foreach ($bookings as $booking) {
+            $bookingId = (int)$booking['id'];
+            $summary = $this->summariseOrders($orders[$booking['api_booking_id']] ?? []);
+            if (!$this->updateTicketStatus($bookingId, $summary['status'], $summary)) {
+                // Not stored, so do not tell the customer yet; the next check retries
+                $results[$bookingId] = 'processing';
+                continue;
+            }
+            $this->bookingRepository->recordTicketCheck(
+                $bookingId,
+                $summary['status'],
+                $summary['logistic_status'],
+                $summary['channel']
+            );
+            if ($summary['status'] === 'available') {
+                $this->notifications->ticketsReady($bookingId);
+            } elseif ($summary['status'] === 'external') {
+                $this->notifications->ticketsDeliveredExternally($bookingId);
+            }
+            $results[$bookingId] = $summary['status'];
+        }
+        return $results;
+    }
+
+    /** XS2Event booking ID that a booking order belongs to */
+    public function getApiBookingIdForOrder(string $bookingorderId): ?string
+    {
+        $order = $this->getJson('/v1/bookingorders/' . rawurlencode($bookingorderId));
+        return $order['booking_id'] ?? null;
     }
 
     /**
-     * Fetch tickets from XS2Event API
+     * Fetch full booking orders, grouped by XS2Event booking ID.
+     * The /v1/bookingorders/list variant is not usable here: it omits download links.
      *
-     * Calls GET /v1/bookingorders?booking_id=in:[{id}]&logistic_status=completed
-     * and maps the response into the internal ticket format expected by callers.
-     *
-     * @param string $apiBookingId XS2Event booking ID
-     * @return array {tickets: [{bookingorder_id, orderitem_id, download_link, ticket_sha}], zip_url, bookingorder_id, checksums}
+     * @see https://docs.xs2event.com/etickets.html
      */
-    private function fetchTicketsFromXS2Event(string $apiBookingId): array
+    private function fetchBookingOrders(array $apiBookingIds): array
     {
-        try {
-            $this->logger->debug('Fetching tickets from XS2Event', [
-                'api_booking_id' => $apiBookingId
-            ]);
+        $data = $this->getJson('/v1/bookingorders?' . http_build_query([
+            'booking_id' => 'in:[' . implode(',', $apiBookingIds) . ']',
+            'page_size' => 500
+        ]));
+        $grouped = [];
+        foreach ($data['bookingorders'] ?? [] as $order) {
+            $grouped[$order['booking_id']][] = $order;
+        }
+        return $grouped;
+    }
 
-            $response = $this->httpClient->get(
-                $this->xs2eventBaseUrl . '/v1/bookingorders/list?' . http_build_query([
-                    'booking_id'      => 'in:[' . $apiBookingId . ']',
-                    'logistic_status' => 'completed',
-                ]),
-                [
-                    'headers' => $this->getXS2EventHeaders(),
-                    'timeout' => 30
-                ]
-            );
-
-            $data = json_decode($response->getBody()->getContents(), true);
-            $bookingOrders = $data['bookingorders'] ?? [];
-
-            if (empty($bookingOrders)) {
-                return ['tickets' => [], 'zip_url' => null, 'bookingorder_id' => null, 'checksums' => []];
+    /**
+     * Tickets count as available only when every order of the booking is complete,
+     * so a customer is never told that a partial set is ready.
+     */
+    private function summariseOrders(array $orders): array
+    {
+        $summary = [
+            'status' => 'processing',
+            'tickets' => [],
+            'checksums' => [],
+            'logistic_status' => $orders[0]['logistic_status'] ?? null,
+            'channel' => $orders[0]['items'][0]['distribution_channel'] ?? null
+        ];
+        $complete = $orders !== [];
+        $external = false;
+        foreach ($orders as $order) {
+            if (strtolower((string)($order['logistic_status'] ?? '')) !== 'completed') {
+                $complete = false;
+                $summary['logistic_status'] = $order['logistic_status'] ?? null;
             }
-
-            // Use the first booking order (one booking produces one order in most cases)
-            $firstOrder = $bookingOrders[0];
-            $bookingorderId = $firstOrder['bookingorder_id'] ?? null;
-            $zipSha = $firstOrder['zip_sha'] ?? null;
-
-            $tickets = [];
-            $checksums = [];
-            foreach ($firstOrder['items'] ?? [] as $item) {
-                // Only xs2event distribution channel tickets can be downloaded via API
+            foreach ($order['items'] ?? [] as $item) {
                 if (($item['distribution_channel'] ?? '') !== 'xs2event') {
+                    $external = true;
                     continue;
                 }
-
-                if (!empty($item['download_link'])) {
-                    // Single-PDF ticket: direct download_link on the item
-                    $tickets[] = [
-                        'bookingorder_id' => $bookingorderId,
-                        'orderitem_id'    => $item['orderitem_id'],
-                        'download_link'   => $item['download_link'],
-                        'ticket_sha'      => $item['ticket_sha'] ?? null,
+                // Usually one PDF per ticket; multi-day events list several download_items
+                $files = !empty($item['download_link']) ? [$item] : ($item['download_items'] ?? []);
+                $files = array_filter($files, static fn(array $file): bool => !empty($file['download_link']));
+                if (!$files) {
+                    $complete = false;
+                }
+                foreach ($files as $file) {
+                    $summary['tickets'][] = [
+                        'bookingorder_id' => $order['bookingorder_id'],
+                        'orderitem_id' => $item['orderitem_id'],
+                        'download_link' => $file['download_link'],
+                        'ticket_sha' => $file['ticket_sha'] ?? null
                     ];
-                    if (!empty($item['ticket_sha'])) {
-                        $checksums[$item['orderitem_id']] = $item['ticket_sha'];
-                    }
-                } elseif (!empty($item['download_items'])) {
-                    // Multi-PDF ticket (e.g. F1 with separate day tickets):
-                    // expand each download_item as an individual downloadable entry.
-                    foreach ($item['download_items'] as $subItem) {
-                        if (empty($subItem['download_link'])) {
-                            continue;
-                        }
-                        $subId = $subItem['downloaditem_id'] ?? $item['orderitem_id'];
-                        $tickets[] = [
-                            'bookingorder_id' => $bookingorderId,
-                            'orderitem_id'    => $item['orderitem_id'],
-                            'downloaditem_id' => $subId,
-                            'download_link'   => $subItem['download_link'],
-                            'ticket_sha'      => $subItem['ticket_sha'] ?? null,
-                        ];
-                        if (!empty($subItem['ticket_sha'])) {
-                            $checksums[$subId] = $subItem['ticket_sha'];
-                        }
+                    if (!empty($file['ticket_sha'])) {
+                        $summary['checksums'][$file['downloaditem_id'] ?? $item['orderitem_id']] = $file['ticket_sha'];
                     }
                 }
             }
+        }
 
-            return [
-                'tickets'         => $tickets,
-                'zip_url'         => null, // ZIP URL is obtained separately via /v1/etickets/download/zip/{bookingorder_id}
-                'bookingorder_id' => $bookingorderId,
-                'zip_sha'         => $zipSha,
-                'checksums'       => $checksums,
-            ];
+        if ($complete && $summary['tickets']) {
+            $summary['status'] = 'available';
+        } else {
+            $summary['tickets'] = [];
+            if ($complete && $external) {
+                $summary['status'] = 'external';
+            }
+        }
+        return $summary;
+    }
 
-        } catch (RequestException $e) {
-            $this->logger->warning('Failed to fetch tickets from XS2Event', [
-                'api_booking_id' => $apiBookingId,
-                'error' => $e->getMessage()
-            ]);
+    /** Download one ticket file and verify it against the supplier's SHA-256 checksum */
+    private function downloadTicketFile(array $ticket): string
+    {
+        $content = $this->httpClient->get(
+            $this->xs2eventBaseUrl . '/v1/etickets/download/'
+                . rawurlencode($ticket['bookingorder_id']) . '/'
+                . rawurlencode($ticket['orderitem_id']) . '/url/'
+                . rawurlencode($ticket['download_link']),
+            // The shared client ignores HTTP errors; an error page must never be saved as a ticket
+            ['headers' => $this->getXS2EventHeaders(), 'timeout' => 60, 'http_errors' => true]
+        )->getBody()->getContents();
 
-            return [
-                'tickets'         => [],
-                'zip_url'         => null,
-                'bookingorder_id' => null,
-                'checksums'       => []
-            ];
+        $sha = strtolower((string)($ticket['ticket_sha'] ?? ''));
+        if (preg_match('/^[0-9a-f]{64}$/', $sha) && !hash_equals($sha, hash('sha256', $content))) {
+            $this->logger->error('Ticket checksum mismatch', ['orderitem_id' => $ticket['orderitem_id']]);
+            throw new ApiException('A ticket file was damaged during download. Please try again.', 502);
+        }
+        return $content;
+    }
+
+    private function buildZip(array $tickets, string $reference): string
+    {
+        // PharData writes standard ZIP files without needing the optional zip extension
+        $path = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'tickets-' . bin2hex(random_bytes(8)) . '.zip';
+        try {
+            $zip = new \PharData($path, 0, null, \Phar::ZIP);
+            foreach (array_values($tickets) as $index => $ticket) {
+                $zip->addFromString(
+                    sprintf('ticket-%s-%d.pdf', $reference, $index + 1),
+                    $this->downloadTicketFile($ticket)
+                );
+            }
+            unset($zip);
+            return (string)file_get_contents($path);
+        } finally {
+            unset($zip);
+            if (is_file($path)) {
+                unlink($path);
+            }
         }
     }
 
-    /**
-     * Get ZIP download URL from XS2Event
-     *
-     * @param string $bookingorderId XS2Event bookingorder_id (NOT the booking_id)
-     * @return string ZIP CDN download URL
-     */
-    private function getZipDownloadUrl(string $bookingorderId): string
+    private function getJson(string $path): array
     {
-        try {
-            $response = $this->httpClient->get(
-                $this->xs2eventBaseUrl . '/v1/etickets/download/zip/' . urlencode($bookingorderId),
-                [
-                    'headers' => $this->getXS2EventHeaders(),
-                    'timeout' => 15
-                ]
-            );
-
-            // XS2Event returns a plain JSON-encoded URL string, e.g. "https://..."
-            $decoded = json_decode($response->getBody()->getContents(), true);
-            if (!is_string($decoded) || empty($decoded)) {
-                throw new ApiException('Unexpected ZIP URL response format from XS2Event', 502);
-            }
-
-            return $decoded;
-
-        } catch (RequestException $e) {
-            $this->logger->error('Failed to get ZIP download URL', [
-                'bookingorder_id' => $bookingorderId,
-                'error' => $e->getMessage()
-            ]);
-
-            throw new ApiException('Failed to get ZIP download URL: ' . $e->getMessage(), 500);
-        }
+        $response = $this->httpClient->get($this->xs2eventBaseUrl . $path, [
+            'headers' => $this->getXS2EventHeaders(),
+            'timeout' => 30,
+            'http_errors' => true
+        ]);
+        return json_decode($response->getBody()->getContents(), true, 512, JSON_THROW_ON_ERROR);
     }
 
     /**

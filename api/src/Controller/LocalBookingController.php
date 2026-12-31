@@ -7,9 +7,12 @@ namespace XS2EventProxy\Controller;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface as Request;
 use Slim\Psr7\Response;
+use XS2EventProxy\Service\BookingNotificationService;
 use XS2EventProxy\Repository\BookingRepository;
 use XS2EventProxy\Repository\CustomerRepository;
 use XS2EventProxy\Service\EmailService;
+use XS2EventProxy\Service\PriceException;
+use XS2EventProxy\Service\TicketPriceService;
 use XS2EventProxy\Service\XS2EventBookingBridge;
 use Psr\Log\LoggerInterface;
 use Exception;
@@ -21,19 +24,263 @@ class LocalBookingController
     private EmailService $emailService;
     private XS2EventBookingBridge $xs2eventBridge;
     private LoggerInterface $logger;
+    private TicketPriceService $priceService;
 
     public function __construct(
         BookingRepository $bookingRepository,
         CustomerRepository $customerRepository,
         EmailService $emailService,
         XS2EventBookingBridge $xs2eventBridge,
-        LoggerInterface $logger
+        LoggerInterface $logger,
+        TicketPriceService $priceService
     ) {
         $this->bookingRepository = $bookingRepository;
         $this->customerRepository = $customerRepository;
         $this->emailService = $emailService;
         $this->xs2eventBridge = $xs2eventBridge;
         $this->logger = $logger;
+        $this->priceService = $priceService;
+    }
+
+    /**
+     * Create or retrieve one durable pending order before checkout/payment.
+     * POST /api/v1/local-bookings/pending
+     */
+    public function createPendingOrder(Request $request, Response $response): ResponseInterface
+    {
+        try {
+            $data = $request->getParsedBody();
+            $orderKey = trim((string)($data['order_key'] ?? ''));
+            $required = ['customer_email', 'event_name', 'event_date', 'total_amount', 'currency', 'ticket_count'];
+            foreach ($required as $field) {
+                if (!array_key_exists($field, $data) || $data[$field] === null || $data[$field] === '') {
+                    return $this->errorResponse($response, "Missing required field: {$field}", 400);
+                }
+            }
+            if ($orderKey === '') {
+                $orderKey = 'ord_' . bin2hex(random_bytes(16));
+            }
+            if (!preg_match('/^(ord_[A-Za-z0-9_-]+|[A-Za-z0-9_-]{8,64})$/', $orderKey)) {
+                return $this->errorResponse($response, 'Invalid order_key format', 400);
+            }
+            $customerEmail = trim((string)$data['customer_email']);
+            if (!filter_var($customerEmail, FILTER_VALIDATE_EMAIL) || strlen($customerEmail) > 254) {
+                return $this->errorResponse($response, 'Invalid customer email', 400);
+            }
+            $ticketCount = (int)$data['ticket_count'];
+            if ($ticketCount < 1 || $ticketCount > 100) {
+                return $this->errorResponse($response, 'Invalid ticket count', 400);
+            }
+            if (strlen((string)$data['event_name']) > 255) {
+                return $this->errorResponse($response, 'Invalid event name', 400);
+            }
+            $serverParams = $request->getServerParams();
+            $remoteAddress = trim((string)($serverParams['REMOTE_ADDR'] ?? '127.0.0.1'));
+            $ipHash = hash('sha256', $remoteAddress);
+            if (!$this->bookingRepository->checkPendingOrderRateLimit($ipHash, 30)) {
+                return $this->errorResponse($response, 'Too many pending order requests', 429);
+            }
+            $this->bookingRepository->recordPendingOrderAttempt($ipHash, $orderKey);
+
+            $existing = $this->bookingRepository->findByOrderKey($orderKey);
+            if ($existing) {
+                $currency = strtoupper(trim((string)$data['currency']));
+                $amountMinor = $this->amountToMinorUnits((string)$data['total_amount'], $currency);
+                $customerId = (int)($request->getAttribute('customer_id') ?? 0);
+                if (
+                    $customerId <= 0
+                    || (int)$existing['customer_user_id'] !== $customerId
+                ) {
+                    return $this->errorResponse($response, 'Forbidden', 403);
+                }
+                if (
+                    strtoupper((string)$existing['currency']) !== $currency
+                    || (int)($existing['amount_minor_units'] ?? 0) !== $amountMinor
+                ) {
+                    return $this->errorResponse($response, 'Order key already exists with a different immutable amount or currency', 409);
+                }
+                $reservationUpdate = [];
+                if (!empty($data['reservation_id'])) {
+                    $this->priceService->verifyReservation((string)$data['reservation_id'], $existing['ticket_info']);
+                    $reservationUpdate = [
+                        'api_reservation_id' => (string)$data['reservation_id'],
+                        'reservation_status' => 'active',
+                        'reservation_valid_until' => $data['reservation_valid_until'] ?? null,
+                        'reservation_response' => isset($data['reservation_response']) && is_array($data['reservation_response'])
+                            ? json_encode([
+                                'reservation_id' => $data['reservation_response']['reservation_id'] ?? $data['reservation_id'],
+                                'valid_until' => $data['reservation_response']['valid_until'] ?? ($data['reservation_valid_until'] ?? null),
+                                'status' => $data['reservation_response']['status'] ?? 'active'
+                            ])
+                            : null
+                    ];
+                    $this->bookingRepository->update((int)$existing['id'], $reservationUpdate);
+                }
+                $response->getBody()->write(json_encode([
+                    'success' => true,
+                    'data' => [
+                        'booking_id' => (int)$existing['id'],
+                        'booking_reference' => $existing['booking_reference'],
+                        'order_key' => $orderKey,
+                        'status' => $existing['status'],
+                        'payment_status' => $existing['payment_status'],
+                        'supplier_booking_status' => $existing['supplier_booking_status'] ?? 'not_started',
+                        'idempotent_reuse' => true
+                    ]
+                ]));
+                return $response->withHeader('Content-Type', 'application/json');
+            }
+
+            $customerEmail = trim((string)$data['customer_email']);
+            $customerIdFromAuth = (int)($request->getAttribute('customer_id') ?? 0);
+            $authenticatedEmail = strtolower(trim((string)($request->getAttribute('customer_email') ?? '')));
+            if (
+                $customerIdFromAuth <= 0
+                || $authenticatedEmail !== strtolower($customerEmail)
+            ) {
+                return $this->errorResponse($response, 'Forbidden', 403);
+            }
+            $customer = $this->customerRepository->findByEmail($customerEmail);
+            if (!$customer) {
+                $customerId = $this->customerRepository->create([
+                    'first_name' => $data['customer_first_name'] ?? 'Guest',
+                    'last_name' => $data['customer_last_name'] ?? 'Customer',
+                    'email' => $customerEmail,
+                    'phone' => $data['customer_phone'] ?? '',
+                    'password_hash' => '',
+                    'status' => 'active',
+                    'email_verified' => true
+                ]);
+            } else {
+                $customerId = (int)$customer['id'];
+            }
+
+            $currency = strtoupper(trim((string)$data['currency']));
+            $amountMinor = $this->amountToMinorUnits((string)$data['total_amount'], $currency);
+            // The browser's total is only accepted if it matches the price worked out here
+            $priced = $this->priceService->verifyTotal($data['ticket_info'] ?? null, $currency, $amountMinor);
+            if (!empty($data['reservation_id'])) {
+                $this->priceService->verifyReservation((string)$data['reservation_id'], $priced['items']);
+            }
+            $bookingReference = 'BK-' . date('Y') . '-' . strtoupper(bin2hex(random_bytes(4)));
+            $bookingId = $this->bookingRepository->create([
+                'booking_reference' => $bookingReference,
+                'api_reservation_id' => $data['reservation_id'] ?? null,
+                'customer_user_id' => $customerId,
+                'event_name' => $data['event_name'],
+                'event_id' => $data['event_id'] ?? null,
+                'event_date' => $data['event_date'],
+                'venue_name' => $data['venue_name'] ?? null,
+                'venue_id' => $data['venue_id'] ?? null,
+                'sport_type' => $data['sport_type'] ?? null,
+                'tournament_name' => $data['tournament_name'] ?? null,
+                'total_amount' => round($amountMinor / $this->currencyExponentDivisor($currency), 2),
+                'currency' => $currency,
+                'ticket_count' => $priced['ticket_count'],
+                'seat_info' => $data['seat_info'] ?? null,
+                'ticket_info' => $priced['items'],
+                'category_name' => $data['category_name'] ?? null,
+                'event_start_time' => $data['event_start_time'] ?? $data['event_date'],
+                'customer_notes' => $data['customer_notes'] ?? null,
+                'source' => 'website',
+                'payment_status' => 'pending',
+                'status' => 'pending',
+                'payment_completed_at' => null,
+                'hospitality_total' => 0,
+                'order_key' => $orderKey,
+                'amount_minor_units' => $amountMinor,
+                'reservation_status' => !empty($data['reservation_id']) ? 'active' : 'not_created',
+                'reservation_valid_until' => $data['reservation_valid_until'] ?? null,
+                'reservation_response' => isset($data['reservation_response']) && is_array($data['reservation_response'])
+                    ? json_encode([
+                        'reservation_id' => $data['reservation_response']['reservation_id'] ?? ($data['reservation_id'] ?? null),
+                        'valid_until' => $data['reservation_response']['valid_until'] ?? ($data['reservation_valid_until'] ?? null),
+                        'status' => $data['reservation_response']['status'] ?? null
+                    ])
+                    : null,
+                'customer_payment_status' => 'not_started',
+                'supplier_booking_status' => 'not_started',
+                'ticket_fulfillment_status' => 'pending'
+            ]);
+
+            $response->getBody()->write(json_encode([
+                'success' => true,
+                'data' => [
+                    'booking_id' => $bookingId,
+                    'booking_reference' => $bookingReference,
+                    'order_key' => $orderKey,
+                    'status' => 'pending',
+                    'payment_status' => 'pending',
+                    'supplier_booking_status' => 'not_started',
+                    'idempotent_reuse' => false
+                ]
+            ]));
+            return $response->withHeader('Content-Type', 'application/json')->withStatus(201);
+        } catch (PriceException $e) {
+            return $this->errorResponse($response, $e->getMessage(), $e->getCode());
+        } catch (\InvalidArgumentException $e) {
+            return $this->errorResponse($response, $e->getMessage(), 400);
+        } catch (\Throwable $e) {
+            if (isset($orderKey) && $orderKey !== '') {
+                $existing = $this->bookingRepository->findByOrderKey($orderKey);
+                if ($existing) {
+                    $customerId = (int)($request->getAttribute('customer_id') ?? 0);
+                    if ($customerId <= 0 || (int)$existing['customer_user_id'] !== $customerId) {
+                        return $this->errorResponse($response, 'Forbidden', 403);
+                    }
+                    $currency = strtoupper(trim((string)($data['currency'] ?? '')));
+                    $amountMinor = $this->amountToMinorUnits((string)($data['total_amount'] ?? '0'), $currency);
+                    if (
+                        $currency !== strtoupper((string)$existing['currency'])
+                        || $amountMinor !== (int)($existing['amount_minor_units'] ?? 0)
+                    ) {
+                        return $this->errorResponse($response, 'Order key already exists with a different immutable amount or currency', 409);
+                    }
+                    $response->getBody()->write(json_encode([
+                        'success' => true,
+                        'data' => [
+                            'booking_id' => (int)$existing['id'],
+                            'booking_reference' => $existing['booking_reference'],
+                            'order_key' => $orderKey,
+                            'status' => $existing['status'],
+                            'payment_status' => $existing['payment_status'],
+                            'supplier_booking_status' => $existing['supplier_booking_status'] ?? 'not_started',
+                            'idempotent_reuse' => true
+                        ]
+                    ]));
+                    return $response->withHeader('Content-Type', 'application/json');
+                }
+            }
+            $this->logger->error('Failed to create pending order', ['error' => $e->getMessage()]);
+            return $this->errorResponse($response, 'Failed to create pending order', 500);
+        }
+    }
+
+    private function currencyExponentDivisor(string $currency): float
+    {
+        $zeroDecimal = ['JPY', 'KRW', 'VND', 'XAF', 'XOF', 'XPF'];
+        $threeDecimal = ['BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND'];
+        if (in_array($currency, $zeroDecimal, true)) return 1;
+        if (in_array($currency, $threeDecimal, true)) return 1000;
+        return 100;
+    }
+
+    private function amountToMinorUnits(string $amount, string $currency): int
+    {
+        $divisor = $this->currencyExponentDivisor($currency);
+        $normalized = trim($amount);
+        if (!preg_match('/^(?:0|[1-9]\d*)(?:\.\d+)?$/', $normalized)) {
+            throw new \InvalidArgumentException('Invalid decimal amount');
+        }
+        $parts = array_pad(explode('.', $normalized, 2), 2, '');
+        $whole = $parts[0];
+        $fraction = $parts[1];
+        $exponent = $divisor == 1 ? 0 : ($divisor == 1000 ? 3 : 2);
+        if (strlen($fraction) > $exponent) {
+            throw new \InvalidArgumentException('Amount exceeds currency precision');
+        }
+        $fraction = str_pad(substr($fraction, 0, $exponent), $exponent, '0');
+        return ((int)$whole * (10 ** $exponent)) + ($exponent > 0 ? (int)$fraction : 0);
     }
 
     /**
@@ -44,6 +291,89 @@ class LocalBookingController
     {
         try {
             $data = $request->getParsedBody();
+            $claimedCompleted = in_array((string)($data['payment_status'] ?? ''), ['completed', 'succeeded', 'paid'], true);
+            if ($claimedCompleted) {
+                $orderKey = trim((string)($data['order_key'] ?? ''));
+                $paymentIntentId = trim((string)($data['payment_intent_id'] ?? ''));
+                if ($orderKey === '' || $paymentIntentId === '') {
+                    return $this->errorResponse(
+                        $response,
+                        'Payment success must be established from the server-owned pending order and Stripe webhook',
+                        409
+                    );
+                }
+                $existing = $this->bookingRepository->findByOrderKey($orderKey);
+                if (!$existing) {
+                    return $this->errorResponse($response, 'Pending order not found', 404);
+                }
+                $secret = $_ENV['STRIPE_SECRET_KEY'] ?? '';
+                if ($secret === '') {
+                    return $this->errorResponse($response, 'Stripe verification is not configured', 503);
+                }
+                \Stripe\Stripe::setApiKey($secret);
+                try {
+                    $intent = \Stripe\PaymentIntent::retrieve($paymentIntentId);
+                } catch (\Throwable $e) {
+                    $this->logger->warning('Stripe PaymentIntent verification failed', [
+                        'booking_id' => $existing['id'],
+                        'payment_intent_id' => $paymentIntentId
+                    ]);
+                    return $this->errorResponse($response, 'Payment could not be verified', 409);
+                }
+                $intentBookingId = (string)($intent->metadata['booking_id'] ?? '');
+                if (
+                    $intentBookingId !== (string)$existing['id']
+                    || (int)$intent->amount !== (int)($existing['amount_minor_units'] ?? $intent->amount)
+                    || strtolower((string)$intent->currency) !== strtolower((string)$existing['currency'])
+                    || !in_array((string)$intent->status, ['succeeded', 'requires_capture'], true)
+                ) {
+                    return $this->errorResponse($response, 'Stripe PaymentIntent does not match the pending order', 409);
+                }
+                $this->bookingRepository->update((int)$existing['id'], [
+                    'payment_intent_id' => $paymentIntentId,
+                    'payment_reference' => $paymentIntentId,
+                    'customer_payment_status' => $intent->status === 'requires_capture' ? 'authorized' : 'captured',
+                    'payment_status' => $intent->status === 'succeeded' ? 'completed' : 'pending',
+                    'payment_completed_at' => $intent->status === 'succeeded' ? date('Y-m-d H:i:s') : null,
+                    'updated_at' => date('Y-m-d H:i:s')
+                ]);
+                $response->getBody()->write(json_encode([
+                    'success' => true,
+                    'data' => [
+                        'booking_id' => (int)$existing['id'],
+                        'booking_reference' => $existing['booking_reference'],
+                        'payment_status' => $intent->status === 'succeeded' ? 'completed' : 'pending',
+                        'customer_payment_status' => $intent->status === 'requires_capture' ? 'authorized' : 'captured',
+                        'supplier_booking_status' => $existing['supplier_booking_status'] ?? 'not_started'
+                    ]
+                ]));
+                return $response->withHeader('Content-Type', 'application/json')->withStatus(200);
+            }
+
+            $orderKey = trim((string)($data['order_key'] ?? ''));
+            if ($orderKey === '') {
+                return $this->errorResponse(
+                    $response,
+                    'A server-created order_key is required; do not create legacy duplicate bookings',
+                    409
+                );
+            }
+            $existing = $this->bookingRepository->findByOrderKey($orderKey);
+            if ($existing) {
+                $response->getBody()->write(json_encode([
+                    'success' => true,
+                    'data' => [
+                        'booking_id' => (int)$existing['id'],
+                        'booking_reference' => $existing['booking_reference'],
+                        'api_reservation_id' => $existing['api_reservation_id'],
+                        'status' => $existing['status'],
+                        'payment_status' => $existing['payment_status'],
+                        'supplier_booking_status' => $existing['supplier_booking_status'] ?? 'not_started',
+                        'idempotent_reuse' => true
+                    ]
+                ]));
+                return $response->withHeader('Content-Type', 'application/json');
+            }
             
             // Validate required fields
             $requiredFields = [
@@ -110,10 +440,10 @@ class LocalBookingController
                 'stripe_payment_method_id' => $data['stripe_payment_method_id'] ?? null,
                 'stripe_customer_id' => $data['stripe_customer_id'] ?? null,
                 'stripe_charge_id' => $data['stripe_charge_id'] ?? null,
-                'payment_gateway_response' => $data['payment_gateway_response'] ?? null,
+                'payment_gateway_response' => $this->safePaymentGatewaySnapshot($data),
                 'payment_gateway_fee' => isset($data['payment_gateway_fee']) ? (float)$data['payment_gateway_fee'] : null,
                 'payment_status' => $data['payment_status'] ?? 'pending',
-                'status' => $data['status'] ?? 'pending',
+                'status' => 'pending',
                 'payment_completed_at' => $this->convertToMySQLDateTime($data['payment_completed_at'] ?? null) ?? 
                                         (($data['payment_status'] ?? 'pending') === 'completed' ? date('Y-m-d H:i:s') : null),
                 'hospitality_total' => isset($data['hospitality_total']) ? (float)$data['hospitality_total'] : 0.00
@@ -149,60 +479,6 @@ class LocalBookingController
                 'payment_completed_at' => $bookingData['payment_completed_at'] ?? null
             ]);
 
-            // If payment is completed and we have a reservation, create XS2Event booking
-            if (($data['payment_status'] ?? 'pending') === 'completed' && !empty($data['reservation_id'])) {
-                $this->logger->info('Payment completed - triggering XS2Event booking creation', [
-                    'booking_id' => $bookingId,
-                    'reservation_id' => $data['reservation_id']
-                ]);
-                
-                try {
-                    // Trigger XS2Event booking creation (pass booking ID, not array)
-                    $xs2eventResult = $this->xs2eventBridge->processBookingAfterPayment($bookingId);
-                    
-                    if ($xs2eventResult['success']) {
-                        $this->logger->info('XS2Event booking created successfully', [
-                            'booking_id' => $bookingId,
-                            'xs2event_booking_id' => $xs2eventResult['xs2event_booking_id'] ?? null,
-                            'booking_code' => $xs2eventResult['booking_code'] ?? null
-                        ]);
-                    } else {
-                        $this->logger->error('XS2Event booking creation failed', [
-                            'booking_id' => $bookingId,
-                            'error' => $xs2eventResult['error'] ?? 'Unknown error'
-                        ]);
-                    }
-                } catch (Exception $xs2eventException) {
-                    // Don't fail the local booking if XS2Event booking fails
-                    // The booking can be synced later
-                    $this->logger->error('Exception during XS2Event booking creation', [
-                        'booking_id' => $bookingId,
-                        'error' => $xs2eventException->getMessage()
-                    ]);
-                }
-            }
-
-            // Send booking confirmation email
-            try {
-                $emailData = array_merge($bookingData, [
-                    'booking_id'          => $bookingId,
-                    'customer_email'      => $customerEmail,
-                    'customer_first_name' => $data['customer_first_name'] ?? 'Guest',
-                    'customer_last_name'  => $data['customer_last_name']  ?? 'Customer',
-                ]);
-                $emailSent = $this->emailService->sendBookingConfirmation($emailData);
-                if ($emailSent) {
-                    $this->logger->info('Booking confirmation email sent', ['booking_id' => $bookingId]);
-                } else {
-                    $this->logger->warning('Failed to send booking confirmation email', ['booking_id' => $bookingId]);
-                }
-            } catch (\Throwable $emailException) {
-                $this->logger->error('Exception while sending booking confirmation email', [
-                    'booking_id' => $bookingId,
-                    'error'      => $emailException->getMessage(),
-                ]);
-            }
-
             $responseData = [
                 'success' => true,
                 'data' => [
@@ -229,10 +505,11 @@ class LocalBookingController
         } catch (Exception $e) {
             $this->logger->error('Failed to create local booking', [
                 'error' => $e->getMessage(),
-                'request_data' => $data ?? []
+                'booking_reference_present' => isset($bookingReference),
+                'order_key_present' => isset($orderKey)
             ]);
 
-            return $this->errorResponse($response, $e->getMessage(), 500);
+            return $this->errorResponse($response, 'Unable to create booking', 500);
         }
     }
 
@@ -245,67 +522,24 @@ class LocalBookingController
         try {
             $bookingId = (int)$args['id'];
             $data = $request->getParsedBody();
-            
-            if (!isset($data['payment_status'])) {
-                return $this->errorResponse($response, 'Missing payment_status field', 400);
-            }
-
-            $paymentStatus = $data['payment_status'];
-            $validStatuses = ['pending', 'completed', 'failed', 'refunded', 'partially_refunded'];
-            
-            if (!in_array($paymentStatus, $validStatuses)) {
-                return $this->errorResponse($response, 'Invalid payment status', 400);
-            }
-
-            // Check if booking exists
             $booking = $this->bookingRepository->findById($bookingId);
             if (!$booking) {
                 return $this->errorResponse($response, 'Booking not found', 404);
             }
-
-            // Update payment status
-            $updateData = [
-                'payment_status' => $paymentStatus,
-                'payment_reference' => $data['payment_reference'] ?? $booking['payment_reference']
-            ];
-
-            // If payment completed, also update booking status
-            if ($paymentStatus === 'completed') {
-                $updateData['status'] = 'confirmed';
-                $updateData['confirmed_at'] = date('Y-m-d H:i:s');
+            $customerId = (int)($request->getAttribute('customer_id') ?? 0);
+            if ($customerId <= 0 || (int)$booking['customer_user_id'] !== $customerId) {
+                return $this->errorResponse($response, 'Forbidden', 403);
             }
-
-            $this->bookingRepository->update($bookingId, $updateData);
-
-            $this->logger->info('Booking payment status updated', [
-                'booking_id' => $bookingId,
-                'old_status' => $booking['payment_status'],
-                'new_status' => $paymentStatus
-            ]);
-
-            // Trigger XS2Event booking creation if payment succeeded
-            if (in_array($paymentStatus, ['completed', 'succeeded'])) {
-                try {
-                    $this->xs2eventBridge->processBookingAfterPayment($bookingId);
-                } catch (\Exception $e) {
-                    $this->logger->error('XS2Event booking creation failed', [
-                        'booking_id' => $bookingId,
-                        'error' => $e->getMessage()
-                    ]);
-                    // Don't fail the booking, just log error
-                }
-            }
-
-            $responseData = [
+            $response->getBody()->write(json_encode([
                 'success' => true,
                 'data' => [
                     'booking_id' => $bookingId,
-                    'payment_status' => $paymentStatus,
-                    'booking_status' => $updateData['status'] ?? $booking['status']
+                    'payment_status' => $booking['payment_status'],
+                    'booking_status' => $booking['status'],
+                    'supplier_booking_status' => $booking['supplier_booking_status'] ?? 'not_started',
+                    'message' => 'Payment state is server-verified through Stripe webhooks.'
                 ]
-            ];
-
-            $response->getBody()->write(json_encode($responseData));
+            ]));
             return $response
                 ->withHeader('Content-Type', 'application/json')
                 ->withStatus(200);
@@ -316,7 +550,7 @@ class LocalBookingController
                 'error' => $e->getMessage()
             ]);
 
-            return $this->errorResponse($response, $e->getMessage(), 500);
+            return $this->errorResponse($response, 'Unable to update booking payment state', 500);
         }
     }
 
@@ -333,10 +567,20 @@ class LocalBookingController
             if (!$booking) {
                 return $this->errorResponse($response, 'Booking not found', 404);
             }
+            $customerId = (int)($request->getAttribute('customer_id') ?? 0);
+            if ($customerId <= 0 || (int)$booking['customer_user_id'] !== $customerId) {
+                return $this->errorResponse($response, 'Forbidden', 403);
+            }
 
             // Get hospitalities for this booking
             $hospitalities = $this->bookingRepository->getBookingHospitalities($bookingId);
             $booking['hospitalities'] = $hospitalities;
+            $booking['customer_state'] = (new BookingNotificationService($this->bookingRepository))->customerState($booking);
+            // Internal to staff
+            foreach (['admin_notes', 'manual_review_reason', 'modified_by', 'commission_amount', 'xs2event_last_error',
+                'xs2event_response_data', 'payment_gateway_response', 'payment_gateway_fee'] as $internal) {
+                unset($booking[$internal]);
+            }
 
             $responseData = [
                 'success' => true,
@@ -354,7 +598,44 @@ class LocalBookingController
                 'error' => $e->getMessage()
             ]);
 
-            return $this->errorResponse($response, $e->getMessage(), 500);
+            return $this->errorResponse($response, 'Unable to retrieve booking', 500);
+        }
+    }
+
+    public function getAuthenticatedCustomerBookings(Request $request, Response $response): ResponseInterface
+    {
+        try {
+            $customerId = (int)($request->getAttribute('customer_id') ?? 0);
+            if ($customerId <= 0) {
+                return $this->errorResponse($response, 'Forbidden', 403);
+            }
+            $queryParams = $request->getQueryParams();
+            $page = max(1, (int)($queryParams['page'] ?? 1));
+            $limit = min(50, max(1, (int)($queryParams['limit'] ?? 10)));
+            $status = isset($queryParams['status']) ? (string)$queryParams['status'] : null;
+            $bookings = $this->bookingRepository->findByCustomerId($customerId, [
+                'page' => $page,
+                'limit' => $limit,
+                'status' => $status
+            ]);
+            foreach ($bookings as &$booking) {
+                $booking['eticket_available'] = ($booking['eticket_status'] ?? 'pending') === 'available'
+                    && !BookingNotificationService::isClosed($booking);
+            }
+            unset($booking);
+            $response->getBody()->write(json_encode([
+                'success' => true,
+                'data' => $bookings,
+                'pagination' => [
+                    'page' => $page,
+                    'limit' => $limit,
+                    'total' => count($bookings)
+                ]
+            ]));
+            return $response->withHeader('Content-Type', 'application/json');
+        } catch (\Throwable $e) {
+            $this->logger->error('Failed to retrieve authenticated customer bookings');
+            return $this->errorResponse($response, 'Unable to retrieve bookings', 500);
         }
     }
 
@@ -369,6 +650,10 @@ class LocalBookingController
             
             if (!$customerEmail) {
                 return $this->errorResponse($response, 'Customer email is required', 400);
+            }
+            $authenticatedEmail = strtolower(trim((string)($request->getAttribute('customer_email') ?? '')));
+            if ($authenticatedEmail === '' || $authenticatedEmail !== strtolower(trim((string)$customerEmail))) {
+                return $this->errorResponse($response, 'Forbidden', 403);
             }
 
             // Find customer first
@@ -429,7 +714,8 @@ class LocalBookingController
                     'hospitalities' => $hospitalities,
                     // E-Ticket fields
                     'eticket_status' => $booking['eticket_status'] ?? 'pending',
-                    'eticket_available' => ($booking['eticket_status'] ?? 'pending') === 'available',
+                    'eticket_available' => ($booking['eticket_status'] ?? 'pending') === 'available'
+                        && !BookingNotificationService::isClosed($booking),
                     'eticket_available_date' => $booking['eticket_available_date'] ?? null,
                     'download_count' => (int)($booking['download_count'] ?? 0),
                     'xs2event_booking_status' => $booking['xs2event_booking_status'] ?? null,
@@ -466,11 +752,10 @@ class LocalBookingController
 
         } catch (Exception $e) {
             $this->logger->error('Failed to get customer bookings', [
-                'customer_email' => $customerEmail ?? null,
                 'error' => $e->getMessage()
             ]);
 
-            return $this->errorResponse($response, $e->getMessage(), 500);
+            return $this->errorResponse($response, 'Unable to retrieve booking data', 500);
         }
     }
 
@@ -479,6 +764,17 @@ class LocalBookingController
      * @param string|null $datetime ISO 8601 datetime string (e.g., '2025-10-20T22:05:17.000Z')
      * @return string|null MySQL datetime format (e.g., '2025-10-20 22:05:17') or null
      */
+    private function safePaymentGatewaySnapshot(array $data): string
+    {
+        $snapshot = [
+            'payment_intent_id' => is_string($data['payment_intent_id'] ?? null) ? $data['payment_intent_id'] : null,
+            'status' => is_string($data['payment_status'] ?? null) ? $data['payment_status'] : null,
+            'currency' => is_string($data['currency'] ?? null) ? strtoupper($data['currency']) : null,
+            'amount_present' => isset($data['total_amount'])
+        ];
+        return json_encode($snapshot, JSON_UNESCAPED_SLASHES);
+    }
+
     private function convertToMySQLDateTime(?string $datetime): ?string
     {
         if (empty($datetime)) {

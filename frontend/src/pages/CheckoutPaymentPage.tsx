@@ -9,6 +9,10 @@ import StripeCheckout from '../components/payment/StripeCheckout';
 import type { Ticket, Reservation } from '../services/apiRoutes';
 import type { GuestFormData } from '../utils/validation';
 import styles from './CheckoutPage.module.css';
+import { roundToCurrency } from '../utils/money';
+import { getOrderKey } from '../utils/orderKey';
+import { readSavedCart } from '../utils/cartReturn';
+import { getHoldDeadline, isHoldTooClose, HOLD_EXPIRING_MESSAGE } from '../utils/holdDeadline';
 
 // Payment details returned from Stripe
 interface StripePaymentDetails {
@@ -20,7 +24,6 @@ interface StripePaymentDetails {
   status: string;
   created: number;
   charge_id: string | null;
-  full_response: any;
 }
 
 // Included hospitality info (read-only, no pricing)
@@ -51,6 +54,7 @@ interface CheckoutState {
   };
   guests: GuestFormData[];
   reservation: Reservation;
+  holdDeadline?: number;
   guestRequirements?: import('../services/apiRoutes').EventGuestRequirements | null;
   userInfo?: any;
   markupsData?: Record<string, any>;
@@ -67,6 +71,9 @@ const CheckoutPaymentPage: React.FC = () => {
   }
   
   const [error, setError] = useState<string | null>(null);
+  const [holdExpired, setHoldExpired] = useState(false);
+  const [returnEventId] = useState(() => readSavedCart()?.eventId);
+  const [pendingBookingId, setPendingBookingId] = useState<number | undefined>();
 
   const { customer } = useAuth();
   const { error: bookingError } = useBooking();
@@ -81,7 +88,7 @@ const CheckoutPaymentPage: React.FC = () => {
     }, 0);
   };
 
-  const orderTotal = calculateTotal();
+  const orderTotal = roundToCurrency(calculateTotal(), state?.selectedCurrencyCode || 'USD');
 
   // Get currency — use the currency selected at checkout time
   const getCurrency = () => {
@@ -97,6 +104,67 @@ const CheckoutPaymentPage: React.FC = () => {
       navigate('/checkout');
     }
   }, [state, navigate]);
+
+  const holdDeadline = state?.holdDeadline ?? (state?.reservation ? getHoldDeadline(state.reservation) : NaN);
+
+  useEffect(() => {
+    if (!state) return;
+    if (isHoldTooClose(holdDeadline)) {
+      setError(HOLD_EXPIRING_MESSAGE);
+      setHoldExpired(true);
+      return;
+    }
+    const orderKey = getOrderKey(state.cartItems, state.selectedCurrencyCode || 'USD', orderTotal);
+    const createPendingOrder = async () => {
+      try {
+        const response = await fetch(`${import.meta.env.VITE_CUSTOMER_API_BASE_URL}/api/v1/local-bookings/pending`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${localStorage.getItem('customer_access_token') || ''}`
+          },
+          body: JSON.stringify({
+            order_key: orderKey,
+            customer_email: customer?.email || state.userInfo?.email || 'guest@example.com',
+            customer_first_name: customer?.first_name || state.userInfo?.firstName || 'Guest',
+            customer_last_name: customer?.last_name || state.userInfo?.lastName || 'Customer',
+            event_name: state.eventData.event_name,
+            event_id: state.eventData.event_name,
+            event_date: state.eventData.date_start,
+            venue_name: state.eventData.venue_name,
+            sport_type: 'Football',
+            tournament_name: state.eventData.tournament_name,
+            total_amount: orderTotal,
+            currency: getCurrency(),
+            ticket_count: state.cartItems.reduce((sum, item) => sum + item.quantity, 0),
+            ticket_info: state.cartItems.map((item) => ({
+              ticket_id: item.ticket.ticket_id,
+              quantity: item.quantity,
+              net_rate: item.ticket.net_rate,
+              currency_code: item.ticket.currency_code || getCurrency()
+            })),
+            category_name: state.cartItems[0]?.ticket.ticket_title || 'General',
+            reservation_id: state.reservation.reservation_id,
+            reservation_valid_until: (state.reservation as any).valid_until ?? null,
+            reservation_response: {
+              reservation_id: state.reservation.reservation_id,
+              valid_until: (state.reservation as any).valid_until ?? null,
+              status: 'active'
+            }
+          })
+        });
+        const result = await response.json();
+        if (response.ok && result.success) {
+          setPendingBookingId(Number(result.data.booking_id));
+        } else {
+          setError(result.error || 'Could not establish a secure pending order');
+        }
+      } catch {
+        setError('Could not establish a secure pending order');
+      }
+    };
+    createPendingOrder();
+  }, [state, customer, orderTotal]);
 
   // Try to recover from session storage if state is missing
   useEffect(() => {
@@ -118,144 +186,22 @@ const CheckoutPaymentPage: React.FC = () => {
   };
 
   const handlePaymentSuccess = async (paymentDetails: StripePaymentDetails) => {
-    console.log('=== PAYMENT SUCCESS HANDLER ===');
-    console.log('Payment Details:', paymentDetails);
-    console.log('State:', state);
-    console.log('Order Total:', orderTotal);
-    console.log('Currency:', getCurrency());
-    
-    try {
-      // Create booking AFTER payment success (not before!)
-      const currency = getCurrency();
-      
-      // Calculate ticket prices using pre-calculated final prices
-      const ticketInfoWithConvertedPrices = state.cartItems.map(item => {
-        const price = item.finalPriceUSD !== undefined ? item.finalPriceUSD : item.ticket.face_value;
-        
-        return {
-          title: item.ticket.ticket_title,
-          quantity: item.quantity,
-          price: price,
-          ticket_id: item.ticket.ticket_id,
-          net_rate: item.ticket.net_rate,
-          currency_code: item.ticket.currency_code || 'GBP',
-        };
-      });
-      
-      // Gather included hospitality names for informational reference in booking
-      const hospitalitiesPayload: Array<{
-        hospitality_id: number;
-        name: string;
-        ticket_id: string;
-      }> = [];
-      
-      state.cartItems.forEach(item => {
-        if (item.includedHospitalities && item.includedHospitalities.length > 0) {
-          item.includedHospitalities.forEach(h => {
-            hospitalitiesPayload.push({
-              hospitality_id: h.hospitality_id,
-              name: h.name,
-              ticket_id: item.ticket.ticket_id
-            });
-          });
-        }
-      });
-      
-      const bookingPayload = {
-        customer_email: customer?.email || state.userInfo?.email || 'guest@example.com',
-        customer_first_name: customer?.first_name || state.userInfo?.firstName || 'Guest',
-        customer_last_name: customer?.last_name || state.userInfo?.lastName || 'User',
-        event_name: state.eventData.event_name,
-        event_date: state.eventData.date_start.split('T')[0], // Convert ISO date to YYYY-MM-DD
-        venue_name: state.eventData.venue_name,
-        sport_type: 'Football',
-        tournament_name: state.eventData.tournament_name,
-        total_amount: orderTotal,
-        hospitalities: hospitalitiesPayload,
-        currency: currency,
-        ticket_count: state.cartItems.reduce((total, item) => total + item.quantity, 0),
-        ticket_info: ticketInfoWithConvertedPrices,
-        category_name: state.cartItems[0]?.ticket.ticket_title || 'General',
-        reservation_id: state.reservation.reservation_id,
-        customer_notes: state.guests?.map(g => `${g.first_name} ${g.last_name}`).join(', ') || '',
-        payment_method: 'stripe',
-        payment_reference: paymentDetails.payment_intent_id,
-        payment_intent_id: paymentDetails.payment_intent_id,
-        // NEW: Additional Stripe payment fields
-        stripe_payment_method_id: paymentDetails.payment_method_id,
-        stripe_customer_id: paymentDetails.customer_id,
-        stripe_charge_id: paymentDetails.charge_id,
-        payment_gateway_response: JSON.stringify(paymentDetails.full_response),
-        payment_completed_at: new Date(paymentDetails.created * 1000).toISOString().slice(0, 19).replace('T', ' '),
-        // End of Stripe fields
-        payment_status: 'completed',
-        status: 'confirmed'
-      };
-      
-      console.log('=== CREATING BOOKING ===');
-      console.log('Booking Payload:', bookingPayload);
-      
-      const response = await fetch(`${import.meta.env.VITE_CUSTOMER_API_BASE_URL}/api/v1/local-bookings`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(bookingPayload),
-      });
-
-      console.log('=== BOOKING API RESPONSE ===');
-      console.log('Response Status:', response.status);
-      console.log('Response OK:', response.ok);
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error('Booking API Error Response:', errorText);
-        throw new Error(`Failed to create booking: ${response.status}`);
-      }
-
-      const result = await response.json();
-      console.log('=== BOOKING CREATION RESULT ===');
-      console.log('Result:', result);
-      
-      if (result.success) {
-        const createdBookingId = result.data.booking_id;
-        
-        // Prepare state for navigation
-        const navigationState = { 
-          paymentIntentId: paymentDetails.payment_intent_id, 
-          bookingId: createdBookingId,
-          bookingReference: result.data.booking_reference,
-          apiReservationId: result.data.api_reservation_id,
-          totalAmount: orderTotal,
-          currency: currency,
-          eventData: state.eventData,
-          customerEmail: customer?.email || state.userInfo?.email
-        };
-        
-        
-        // Navigate to success page with booking details
-        navigate('/payment/success', { state: navigationState });
-      } else {
-        throw new Error(result.error || 'Failed to create booking');
-      }
-    } catch (error) {
-      console.error('=== PAYMENT SUCCESS - ERROR ===');
-      console.error('Error creating booking after payment:', error);
-      setError('Payment successful but booking creation failed. Please contact support.');
-      
-      // Still navigate to success page so user knows payment worked
-      const fallbackState = { 
+    if (!pendingBookingId) {
+      setError('Your pending order could not be established. Please contact support.');
+      return;
+    }
+    sessionStorage.removeItem('checkoutOrderKey');
+    navigate('/payment/success', {
+      state: {
         paymentIntentId: paymentDetails.payment_intent_id,
+        bookingId: pendingBookingId,
         totalAmount: orderTotal,
         currency: getCurrency(),
+        paymentStatus: paymentDetails.status,
         eventData: state.eventData,
-        error: 'Booking creation failed - contact support'
-      };
-      
-      
-      navigate('/payment/success', { state: fallbackState });
-    }
-    
+        customerEmail: customer?.email || state.userInfo?.email
+      }
+    });
   };
 
   const handlePaymentError = (error: string) => {
@@ -416,24 +362,38 @@ const CheckoutPaymentPage: React.FC = () => {
               <p>Choose your payment method to complete your booking.</p>
               
               <div className={styles.paymentSection}>
+                {/* Never unmount a form that is already set up: a payment may be in progress */}
+                {(!holdExpired || pendingBookingId) && (
                 <StripeCheckout
                   bookingData={{
+                    bookingId: pendingBookingId,
                     totalAmount: orderTotal,
                     customerEmail: customer?.email || state.userInfo?.email || (state.guests?.[0]?.contact_email),
                     customerName: state.guests?.[0] ? `${state.guests[0].first_name} ${state.guests[0].last_name}`.trim() : (customer ? `${customer.first_name || ''} ${customer.last_name || ''}`.trim() : ''),
                     customerPhone: state.guests?.[0]?.contact_phone,
                     eventName: state.eventData.event_name,
                     eventDate: formatDate(state.eventData.date_start),
-                    currency: getCurrency()
+                    currency: getCurrency(),
+                    holdDeadline
                   }}
                   onSuccess={handlePaymentSuccess}
                   onError={handlePaymentError}
                   onCancel={handlePaymentCancel}
                 />
+                )}
 
                 {(bookingError || error) && (
                   <div className={styles.errorMessage}>
                     {error || bookingError}
+                    {holdExpired && returnEventId && (
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        onClick={() => navigate(`/events/${returnEventId}/tickets`, { state: { restoreCart: true } })}
+                      >
+                        Update Cart
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

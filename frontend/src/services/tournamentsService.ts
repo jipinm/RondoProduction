@@ -30,7 +30,7 @@ class TournamentsServiceImpl {
       console.log('🌐 API Request:', {
         endpoint: '/v1/tournaments',
         params: { season },
-        fullUrl: `${import.meta.env.VITE_XS2EVENT_BASE_URL || 'https://api.rondosportstickets.com'}/v1/tournaments?season=${season}`
+        fullUrl: `${import.meta.env.VITE_XS2EVENT_BASE_URL || 'https://api.rondosportstravel.com'}/v1/tournaments?season=${season}`
       });
 
       const response = await apiClient.get<any>(

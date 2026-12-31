@@ -54,6 +54,17 @@ class CorsMiddleware implements MiddlewareInterface
 
     public function process(Request $request, RequestHandler $handler): Response
     {
+        $origin = $request->getHeaderLine('Origin');
+        if (!empty($origin) && !$this->isOriginAllowed($origin)) {
+            $this->logger->warning('CORS: Request origin is not allowed', ['origin' => $origin]);
+            $response = new \Slim\Psr7\Response();
+            $response->getBody()->write(json_encode(['error' => 'Origin not allowed']));
+            return $response
+                ->withStatus(403)
+                ->withHeader('Content-Type', 'application/json')
+                ->withHeader('Vary', 'Origin');
+        }
+
         // Handle preflight requests
         if ($request->getMethod() === 'OPTIONS') {
             return $this->handlePreflightRequest($request);

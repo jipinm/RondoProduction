@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { 
   LayoutDashboard, 
@@ -25,8 +25,21 @@ import {
   Mail,
   BookOpen,
   Send
+  ,
+  Bell
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import NotificationPanel from '../components/NotificationPanel';
+import type { Notification } from '../components/NotificationPanel';
+
+interface StoppedWorker {
+  worker: string;
+  label: string;
+  effect: string;
+  last_run: string | null;
+  stopped_for: string;
+}
+import { apiClient } from '../services/api-client';
 import styles from './DashboardLayout.module.css';
 
 const DashboardLayout: React.FC = () => {
@@ -34,6 +47,38 @@ const DashboardLayout: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [stoppedWorkers, setStoppedWorkers] = useState<StoppedWorker[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    const loadNotifications = async () => {
+      try {
+        const result = await apiClient.get<{ success: boolean; data: any[]; stopped_workers?: StoppedWorker[] }>('/admin/notifications');
+        if (!active) return;
+        setStoppedWorkers(result.stopped_workers || []);
+        setNotifications((result.data || []).map((item) => ({
+          id: String(item.id),
+          title: item.payload?.title || item.event_key.replace(/_/g, ' '),
+          message: item.payload?.message || `Booking operational notification: ${item.event_key}`,
+          time: item.created_at,
+          isRead: item.read_at !== null,
+          type: item.event_key.includes('failed') || item.event_key.includes('attention') || item.event_key.includes('late') ? 'error'
+            : item.event_key.includes('confirmed') ? 'success'
+              : item.event_key.includes('retry') ? 'warning' : 'info'
+        })));
+      } catch {
+        if (active) setNotifications([]);
+      }
+    };
+    loadNotifications();
+    const timer = window.setInterval(loadNotifications, 60000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [location.pathname]);
 
   const handleLogout = () => {
     logout();
@@ -224,6 +269,17 @@ const DashboardLayout: React.FC = () => {
               <Menu size={24} />
             </button>
           </div><div className={styles.headerRight}>
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen(true)}
+              title="Notifications"
+              style={{ border: 0, background: 'transparent', cursor: 'pointer', position: 'relative' }}
+            >
+              <Bell size={20} />
+              {notifications.some((item) => !item.isRead) && (
+                <span style={{ position: 'absolute', top: -4, right: -4, width: 8, height: 8, borderRadius: '50%', background: '#ef4444' }} />
+              )}
+            </button>
             <div className={styles.userInfo}>
               <span className={styles.userName}>{user?.name}</span>
               <span className={styles.userRole}>{user?.role?.replace('_', ' ')}</span>
@@ -240,8 +296,32 @@ const DashboardLayout: React.FC = () => {
         </header>
 
         <div className={`${styles.content} ${location.pathname === '/team-credentials' ? styles.fullWidth : ''}`}>
+          {stoppedWorkers.map((item) => (
+            <div
+              key={item.worker}
+              role="alert"
+              style={{ margin: '0 0 16px', padding: '12px 16px', borderRadius: 8, border: '1px solid #ef4444', background: '#fef2f2', color: '#991b1b' }}
+            >
+              <strong>{item.label} is not running.</strong> {item.effect}{' '}
+              {item.last_run ? `Last successful run: ${item.stopped_for} ago.` : 'It has never run.'} Ask whoever manages the server to check it.
+            </div>
+          ))}
           <Outlet />
         </div>
+        {notificationsOpen && (
+          <NotificationPanel
+            notifications={notifications}
+            onClose={() => setNotificationsOpen(false)}
+            onMarkAsRead={async (id) => {
+              await apiClient.post(`/admin/notifications/${id}/read`);
+              setNotifications((items) => items.map((item) => item.id === id ? { ...item, isRead: true } : item));
+            }}
+            onMarkAllAsRead={async () => {
+              await apiClient.post('/admin/notifications/read-all');
+              setNotifications((items) => items.map((item) => ({ ...item, isRead: true })));
+            }}
+          />
+        )}
       </main>
     </div>
   );

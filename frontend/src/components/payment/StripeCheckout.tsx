@@ -6,6 +6,7 @@ import {
   useStripe,
   useElements
 } from '@stripe/react-stripe-js';
+import { isHoldTooClose, HOLD_EXPIRING_MESSAGE } from '../../utils/holdDeadline';
 import styles from './StripeCheckout.module.css';
 
 const stripePromise = loadStripe(import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY);
@@ -19,6 +20,7 @@ interface BookingData {
   eventName: string;
   eventDate: string;
   currency?: string;
+  holdDeadline?: number; // Ticket hold end, in device clock time
 }
 
 // Payment details returned from Stripe
@@ -31,7 +33,6 @@ export interface StripePaymentDetails {
   status: string;
   created: number;
   charge_id: string | null;
-  full_response: any;  // Full Payment Intent object for audit
 }
 
 interface StripeCheckoutProps {
@@ -78,6 +79,12 @@ const CheckoutForm: React.FC<CheckoutFormProps> = ({
       return;
     }
 
+    // The hold may have run out while the payment form was open
+    if (bookingData.holdDeadline !== undefined && isHoldTooClose(bookingData.holdDeadline)) {
+      setPaymentError(HOLD_EXPIRING_MESSAGE);
+      return;
+    }
+
     setIsLoading(true);
     setPaymentError(null);
 
@@ -95,7 +102,7 @@ const CheckoutForm: React.FC<CheckoutFormProps> = ({
         throw new Error(error.message);
       }
 
-      if (paymentIntent && paymentIntent.status === 'succeeded') {
+      if (paymentIntent && ['succeeded', 'requires_capture'].includes(paymentIntent.status)) {
         // Mark payment as succeeded to prevent button re-enabling
         setPaymentSucceeded(true);
         
@@ -114,8 +121,7 @@ const CheckoutForm: React.FC<CheckoutFormProps> = ({
           currency: paymentIntent.currency,
           status: paymentIntent.status,
           created: paymentIntent.created,
-          charge_id: chargeId,
-          full_response: fullPaymentIntent  // Store full response for audit/debugging
+          charge_id: chargeId
         };
         
         
@@ -224,6 +230,9 @@ const StripeCheckout: React.FC<StripeCheckoutProps> = (props) => {
 
   useEffect(() => {
     const createPaymentIntent = async () => {
+      if (!props.bookingData.bookingId) {
+        return;
+      }
       try {
         // NOTE: bookingId is optional now - booking created AFTER payment success
 
@@ -231,9 +240,10 @@ const StripeCheckout: React.FC<StripeCheckoutProps> = (props) => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'Authorization': `Bearer ${localStorage.getItem('customer_access_token') || ''}`,
           },
           body: JSON.stringify({
-            booking_id: props.bookingData.bookingId, // Optional - may be undefined
+            booking_id: props.bookingData.bookingId,
             total_amount: props.bookingData.totalAmount,
             customer_email: props.bookingData.customerEmail,
             currency: props.bookingData.currency // Currency is required
@@ -258,7 +268,7 @@ const StripeCheckout: React.FC<StripeCheckoutProps> = (props) => {
     };
 
     createPaymentIntent();
-  }, [props.bookingData.totalAmount, props.bookingData.customerEmail, props.bookingData.currency]);
+  }, [props.bookingData.bookingId, props.bookingData.totalAmount, props.bookingData.customerEmail, props.bookingData.currency]);
 
   if (!clientSecret) {
     return (

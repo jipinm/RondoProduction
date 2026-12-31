@@ -5,6 +5,7 @@ import type { Ticket, EventGuestRequirements } from '../services/apiRoutes';
 import { type EffectiveMarkup, calculateEffectiveMarkupAmount } from '../services/ticketEnhancementsService';
 import GuestRequirementsPreview from './GuestRequirementsPreview';
 import styles from './CartPanel.module.css';
+import { nextQuantity } from '../utils/ticketQuantity';
 
 // Included hospitality info (read-only, no pricing)
 interface IncludedHospitality {
@@ -49,6 +50,8 @@ interface CartPanelProps {
   };
   // Markup pricing data (hierarchical or legacy)
   markupsByTicket?: Map<string, EffectiveMarkup>;
+  /** False while markups or exchange rates are still loading: prices are hidden and checkout is off */
+  pricesReady: boolean;
 }
 
 /** Collapsible hospitality details shown below each cart item */
@@ -99,7 +102,8 @@ const CartPanel: React.FC<CartPanelProps> = ({
   guestRequirementsLoading,
   guestRequirementsError,
   currencyConversion,
-  markupsByTicket
+  markupsByTicket,
+  pricesReady
 }) => {
   const [eventTitle, setEventTitle] = useState('');
   const [showEventDetails, setShowEventDetails] = useState(false);
@@ -186,6 +190,7 @@ const CartPanel: React.FC<CartPanelProps> = ({
   const orderTotal = subtotal;
 
   const formatPrice = (amount: number) => {
+    if (!pricesReady) return '...';
     // Use the target currency from conversion props
     if (currencyConversion?.hasConversion) {
       return `${targetCurrency} ${amount.toFixed(2)}`;
@@ -286,14 +291,14 @@ const CartPanel: React.FC<CartPanelProps> = ({
                       <div className={styles.quantityControls}>
                       <button 
                         className={styles.quantityButton}
-                        onClick={() => handleQuantityChange(item.ticket.ticket_id, item.quantity - 1)}
+                        onClick={() => handleQuantityChange(item.ticket.ticket_id, nextQuantity(item.ticket, item.quantity, -1) ?? 0)}
                       >
                         -
                       </button>
                       <span className={styles.quantity}>{item.quantity}</span>
                       <button 
                         className={styles.quantityButton}
-                        onClick={() => handleQuantityChange(item.ticket.ticket_id, item.quantity + 1)}
+                        onClick={() => handleQuantityChange(item.ticket.ticket_id, nextQuantity(item.ticket, item.quantity, 1) ?? item.quantity)}
                       >
                         +
                       </button>
@@ -351,9 +356,9 @@ const CartPanel: React.FC<CartPanelProps> = ({
                 <button 
                   className={styles.checkoutButton}
                   onClick={onCheckout}
-                  disabled={cartItems.length === 0}
+                  disabled={cartItems.length === 0 || !pricesReady}
                 >
-                  Continue to checkout
+                  {pricesReady ? 'Continue to checkout' : 'Loading prices...'}
                 </button>
               </div>
             </>

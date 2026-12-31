@@ -2,7 +2,7 @@
  * Custom hooks for ticket enhancements (markup pricing & hospitality)
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   getEventMarkups,
   getTicketMarkup,
@@ -84,6 +84,8 @@ export const useEventMarkups = (eventId: string | undefined): UseEventMarkupsRes
 // ============================================================================
 
 export interface UseEventEffectiveMarkupsResult {
+  /** True once the markups for the current event and tickets have loaded successfully */
+  ready: boolean;
   effectiveMarkups: Record<string, EffectiveMarkup | null>;
   effectiveMarkupsByTicket: Map<string, EffectiveMarkup>;
   loading: boolean;
@@ -112,11 +114,19 @@ export const useEventEffectiveMarkups = (
   const [effectiveMarkupsByTicket, setEffectiveMarkupsByTicket] = useState<Map<string, EffectiveMarkup>>(new Map());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Which request the markups in state belong to. `ready` is false until it matches the
+  // current one, so there is no gap in which a price without its markup looks final.
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const requestKey = [eventId, sportType, tournamentId, teamId, ...ticketIds].join('|');
+  const latestKey = useRef(requestKey);
+  latestKey.current = requestKey;
 
   const fetchEffectiveMarkups = async () => {
     if (!eventId || !sportType || ticketIds.length === 0) {
       setEffectiveMarkups({});
       setEffectiveMarkupsByTicket(new Map());
+      setError(null);
+      setLoadedKey(requestKey);
       return;
     }
 
@@ -131,6 +141,7 @@ export const useEventEffectiveMarkups = (
         tournamentId,
         teamId
       );
+      if (latestKey.current !== requestKey) return;
       setEffectiveMarkups(data);
 
       // Create lookup map for easy access by ticket_id (only non-null entries)
@@ -141,7 +152,9 @@ export const useEventEffectiveMarkups = (
         }
       });
       setEffectiveMarkupsByTicket(map);
+      setLoadedKey(requestKey);
     } catch (err: any) {
+      if (latestKey.current !== requestKey) return;
       console.error('Failed to fetch effective markups:', err);
       setError(err.message || 'Failed to load markup pricing');
       setEffectiveMarkups({});
@@ -154,9 +167,10 @@ export const useEventEffectiveMarkups = (
   useEffect(() => {
     fetchEffectiveMarkups();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eventId, sportType, ticketIds.length, tournamentId, teamId]);
+  }, [requestKey]);
 
   return {
+    ready: loadedKey === requestKey,
     effectiveMarkups,
     effectiveMarkupsByTicket,
     loading,
@@ -411,6 +425,7 @@ export const useEventsListMarkup = (
   useEffect(() => {
     if (!events.length) {
       setMarkupsByEvent(new Map());
+      setLoading(false);
       return;
     }
 
@@ -460,9 +475,7 @@ export const useEventsListMarkup = (
 
     fetchAll();
     return () => { cancelled = true; };
-  // Re-run when the event list changes (keyed on length + first/last event IDs for stability)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [events.length, events[0]?.event_id, events[events.length - 1]?.event_id]);
+  }, [events]);
 
   return { markupsByEvent, loading };
 };

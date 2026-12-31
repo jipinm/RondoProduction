@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect } from 'react';
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, useLocation } from 'react-router-dom';
 import { AuthProvider } from './services/customerAuth';
 import { CurrencyProvider } from './contexts/CurrencyContext';
 import Layout from './components/layout/Layout';
@@ -17,6 +17,7 @@ const EventTicketsPage         = React.lazy(() => import('./pages/EventTicketsPa
 const AllSportsPage            = React.lazy(() => import('./pages/AllSportsPage'));
 const TeamsPage                = React.lazy(() => import('./pages/TeamsPage'));
 const AboutUsPage              = React.lazy(() => import('./pages/AboutUsPage'));
+const HowWeWorkPage            = React.lazy(() => import('./pages/HowWeWorkPage'));
 const FAQPage                  = React.lazy(() => import('./pages/FAQPage'));
 const ContactUsPage            = React.lazy(() => import('./pages/ContactUsPage'));
 const PrivacyPolicyPage        = React.lazy(() => import('./pages/PrivacyPolicyPage'));
@@ -65,12 +66,38 @@ const FaviconUpdater: React.FC = () => {
   return null;
 };
 
+const CanonicalUrlUpdater: React.FC = () => {
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    const canonicalUrl = new URL(pathname, 'https://www.rondosportstravel.com').href;
+    let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonical) {
+      canonical = document.createElement('link');
+      canonical.rel = 'canonical';
+      document.head.appendChild(canonical);
+    }
+    canonical.href = canonicalUrl;
+
+    let ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+    if (!ogUrl) {
+      ogUrl = document.createElement('meta');
+      ogUrl.setAttribute('property', 'og:url');
+      document.head.appendChild(ogUrl);
+    }
+    ogUrl.content = canonicalUrl;
+  }, [pathname]);
+
+  return null;
+};
+
 const App: React.FC = () => {
   return (
     <AuthProvider>
       <CurrencyProvider>
       <Router>
         <FaviconUpdater />
+        <CanonicalUrlUpdater />
         <ScrollToTop />
         <Routes>
           {/* All pages — wrapped in the global Layout via Outlet */}
@@ -79,6 +106,7 @@ const App: React.FC = () => {
             <Route path="/reset-password"                      element={<Page component={ResetPasswordPage} />} />
             <Route path="/"                                    element={<Page component={HomePage} />} />
             <Route path="/about-us"                            element={<Page component={AboutUsPage} />} />
+            <Route path="/how-we-work"                         element={<Page component={HowWeWorkPage} />} />
             <Route path="/faq"                                 element={<Page component={FAQPage} />} />
             <Route path="/contact-us"                          element={<Page component={ContactUsPage} />} />
             <Route path="/privacy-policy"                      element={<Page component={PrivacyPolicyPage} />} />

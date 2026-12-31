@@ -11,6 +11,7 @@ const API_CONFIG = {
   apiKey: import.meta.env.VITE_XS2EVENT_API_KEY,
 };
 
+
 // API Error Types
 export interface ApiError {
   status: number;
@@ -45,8 +46,6 @@ export class XS2EventAPI {
   constructor(apiKey?: string, baseUrl?: string) {
     this.baseUrl = baseUrl || API_CONFIG.baseUrl;
     this.apiKey = apiKey || API_CONFIG.apiKey;
-
-    // 🔍 LOG API CONFIGURATION
 
     if (!this.apiKey) {
       throw new Error('XS2Event API key is required. Please check your environment configuration.');

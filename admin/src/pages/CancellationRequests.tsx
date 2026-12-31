@@ -347,7 +347,7 @@ const CancellationRequests: React.FC = () => {
 
   const handleApprove = async (id: number, notes?: string) => {
     try {
-      await cancellationService.approveCancellationRequest(id, notes);
+      const result = await cancellationService.approveCancellationRequest(id, notes);
       // Update the selected request status immediately
       if (selectedRequest) {
         setSelectedRequest({
@@ -360,7 +360,7 @@ const CancellationRequests: React.FC = () => {
       // Fetch updated data in background
       fetchRequests();
       fetchStats();
-      success('Cancellation Approved', 'The cancellation request has been approved successfully.');
+      success('Cancellation Approved', result.message);
     } catch (err: any) {
       showError('Approval Failed', err.message || 'Failed to approve cancellation request');
     }

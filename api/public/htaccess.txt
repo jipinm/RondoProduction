@@ -5,11 +5,14 @@ Options -Indexes +FollowSymLinks +SymLinksIfOwnerMatch
 RewriteEngine On
 RewriteBase /
 
+# Server logs and PHP settings must never be downloadable
+RewriteRule (^|/)(error_log|php\.ini|\.user\.ini)$ - [F,L,NC]
+
 # ---------------------------------------------------------------------------
 # CORS - dynamic origin matching
 # ---------------------------------------------------------------------------
-SetEnvIf Origin "^https://(www\.)?rondosportstickets\.com$"  CORS_ORIGIN=$0
-SetEnvIf Origin "^https://admin\.rondosportstickets\.com$"   CORS_ORIGIN=$0
+SetEnvIf Origin "^https://(www\.)?rondosportstravel\.com$"   CORS_ORIGIN=$0
+SetEnvIf Origin "^https://admin\.rondosportstravel\.com$"    CORS_ORIGIN=$0
 
 # Remove any PHP-set CORS headers first to prevent duplicates
 Header always unset Access-Control-Allow-Origin

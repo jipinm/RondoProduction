@@ -26,7 +26,7 @@ VALUES (
   <div style="max-width:600px;margin:40px auto;background:#fff;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.1);overflow:hidden;">
 
     <div style="background:#245388;padding:1rem 1.5rem;text-align:center;">
-      <img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:48px;max-width:180px;display:inline-block;" />
+      <img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:48px;max-width:180px;display:inline-block;" />
     </div>
 
     <div style="background:linear-gradient(135deg,#245388 0%,#83ACDC 100%);padding:2rem;text-align:center;">
@@ -52,7 +52,7 @@ VALUES (
     </div>
 
     <div style="background:#245388;padding:1.5rem;text-align:center;">
-      <img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:150px;display:inline-block;margin-bottom:.5rem;" /><br>
+      <img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:150px;display:inline-block;margin-bottom:.5rem;" /><br>
       <p style="margin:.4rem 0 0;color:rgba(255,255,255,.8);font-size:.85rem;">Rondo Sports Travel</p>
     </div>
 

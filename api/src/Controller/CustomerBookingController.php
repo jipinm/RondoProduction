@@ -183,8 +183,7 @@ class CustomerBookingController
         } catch (\Exception $e) {
             $this->logger->error('Failed to create booking', [
                 'error' => $e->getMessage(),
-                'customer_id' => $customer['id'] ?? null,
-                'request_data' => $data ?? null
+                'customer_id' => $customer['id'] ?? null
             ]);
 
             $errorResponse = [
@@ -302,8 +301,7 @@ class CustomerBookingController
         } catch (\Exception $e) {
             $this->logger->error('Failed to create reservation', [
                 'error' => $e->getMessage(),
-                'customer_id' => $customer['id'] ?? null,
-                'request_data' => $data ?? null
+                'customer_id' => $customer['id'] ?? null
             ]);
 
             $errorResponse = [

@@ -7,7 +7,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/xs2event-proxy': {
-        target: 'https://api.rondosportstickets.com',
+        target: 'https://api.rondosportstravel.com',
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/xs2event-proxy/, ''),
         secure: true,

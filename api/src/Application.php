@@ -221,8 +221,8 @@ class Application
         );
         
         // XS2Event integration services
-        $xs2eventBaseUrl = $_ENV['XS2EVENT_BASE_URL'] ?? 'https://api.xs2event.com';
-        $xs2eventApiKey = $_ENV['XS2EVENT_API_KEY'] ?? '';
+        $xs2eventBaseUrl = $_ENV['XS2EVENT_BASE_URL'] ?? $this->config->getBaseUrl();
+        $xs2eventApiKey = $_ENV['XS2EVENT_API_KEY'] ?? $this->config->getApiKey();
         
         $bookingRepository = new BookingRepository($this->database);
         
@@ -259,6 +259,12 @@ class Application
             $this->config->getApiKey()
         );
         $this->app->get('/healthz', [$healthController, 'healthCheck']);
+        // For an external uptime monitor: 503 when a background worker has stopped
+        $this->app->get('/healthz/workers', function ($request, $response) {
+            $stopped = array_column((new \XS2EventProxy\Service\WorkerMonitor($this->database->getConnection()))->getStopped(), 'worker');
+            $response->getBody()->write((string)json_encode(['status' => $stopped ? 'down' : 'ok', 'stopped' => $stopped]));
+            return $response->withStatus($stopped ? 503 : 200)->withHeader('Content-Type', 'application/json');
+        });
         
         // Authentication routes (no middleware needed)
         $authController = new AuthController(
@@ -464,6 +470,11 @@ class Application
             $bookingRepository = new BookingRepository($this->database);
             $bookingValidationService = new BookingValidationService();
             $stripeRefundService = new StripeRefundService($this->logger);
+            $paymentControllerForAdmin = new PaymentController(
+                $bookingRepository,
+                $this->logger,
+                $this->xs2eventBridge
+            );
             
             // Refund Log Service
             $refundRepository = new RefundRepository($this->database);
@@ -489,9 +500,20 @@ class Application
             $group->get('/bookings', [$bookingManagementController, 'getBookings']);
             $group->get('/bookings/{id}', [$bookingManagementController, 'getBookingById']);
             $group->put('/bookings/{id}/status', [$bookingManagementController, 'updateBookingStatus']);
-            $group->post('/bookings/{id}/sync-xs2event', [$bookingManagementController, 'syncBookingWithXS2Event']);
+            $group->post('/bookings/{id}/sync-xs2event', [$bookingManagementController, 'syncBookingWithXS2Event'])
+                ->add(new RoleMiddleware(['admin', 'super_admin'], $this->logger));
+            $group->post('/bookings/{id}/reconcile', [$bookingManagementController, 'reconcileBooking'])
+                ->add(new RoleMiddleware(['admin', 'super_admin'], $this->logger));
+            $group->post('/payments/{id}/capture', [$paymentControllerForAdmin, 'captureAuthorizedPaymentIntent'])
+                ->add(new RoleMiddleware(['admin', 'super_admin'], $this->logger));
+            $group->post('/payments/{id}/cancel', [$paymentControllerForAdmin, 'cancelAuthorizedPaymentIntent'])
+                ->add(new RoleMiddleware(['admin', 'super_admin'], $this->logger));
+            $group->post('/notifications/{id}/read', [$bookingManagementController, 'markNotificationRead']);
+            $group->post('/notifications/read-all', [$bookingManagementController, 'markAllNotificationsRead']);
+            $group->get('/notifications', [$bookingManagementController, 'getNotifications']);
             $group->post('/bookings/{id}/check-tickets', [$bookingManagementController, 'checkTicketStatus']);
-            $group->post('/bookings/{id}/refund', [$bookingManagementController, 'processRefund']);
+            $group->post('/bookings/{id}/refund', [$bookingManagementController, 'processRefund'])
+                ->add(new RoleMiddleware(['admin', 'super_admin'], $this->logger));
 
             // Refund Management (Admin)
             $refundRepository = new RefundRepository($this->database);
@@ -808,19 +830,38 @@ class Application
         $this->app->get('/api/v1/exchange-rates', [$exchangeRateController, 'getRates']);
 
         // Payment Routes (public and authenticated)
+        $ticketPriceService = new \XS2EventProxy\Service\TicketPriceService(
+            $this->httpClient,
+            $this->config->getBaseUrl(),
+            $this->config->getApiKey(),
+            new MarkupRuleRepository($this->database),
+            $this->logger
+        );
         $paymentController = new PaymentController(
             $bookingRepository,
             $this->logger,
-            $this->xs2eventBridge
+            $this->xs2eventBridge,
+            $ticketPriceService
+        );
+        $localBookingCustomerAuth = new CustomerAuthMiddleware(
+            $customerJWTService,
+            $customerRepository,
+            $this->logger
         );
         
         // Public payment routes
-        $this->app->group('/api/v1/payments', function (\Slim\Routing\RouteCollectorProxy $group) use ($paymentController) {
-            $group->post('/create-checkout-session', [$paymentController, 'createCheckoutSession']);
-            $group->post('/create-payment-intent', [$paymentController, 'createPaymentIntent']);
-            $group->get('/session/{session_id}', [$paymentController, 'getCheckoutSession']);
+        $this->app->group('/api/v1/payments', function (\Slim\Routing\RouteCollectorProxy $group) use ($paymentController, $localBookingCustomerAuth) {
+            $group->post('/create-checkout-session', [$paymentController, 'createCheckoutSession'])->add($localBookingCustomerAuth);
+            $group->post('/create-payment-intent', [$paymentController, 'createPaymentIntent'])->add($localBookingCustomerAuth);
+            $group->get('/session/{session_id}', [$paymentController, 'getCheckoutSession'])->add($localBookingCustomerAuth);
             $group->post('/webhook', [$paymentController, 'handleWebhook']);
         });
+
+        // Supplier webhooks (authenticated by signature)
+        $this->app->post('/api/v1/webhooks/xs2event', [
+            new \XS2EventProxy\Controller\SupplierWebhookController($bookingRepository, $this->eTicketService, $this->logger),
+            'handle'
+        ]);
 
         // Local Booking Routes (public)
         $localBookingController = new LocalBookingController(
@@ -828,14 +869,17 @@ class Application
             $customerRepository,
             $this->emailService,
             $this->xs2eventBridge,
-            $this->logger
+            $this->logger,
+            $ticketPriceService
         );
         
-        $this->app->group('/api/v1/local-bookings', function (\Slim\Routing\RouteCollectorProxy $group) use ($localBookingController) {
-            $group->post('', [$localBookingController, 'createBooking']);
-            $group->get('/{id}', [$localBookingController, 'getBooking']);
-            $group->put('/{id}/payment-status', [$localBookingController, 'updatePaymentStatus']);
-            $group->get('/customer/{customer_email}', [$localBookingController, 'getCustomerBookings']);
+        $this->app->group('/api/v1/local-bookings', function (\Slim\Routing\RouteCollectorProxy $group) use ($localBookingController, $localBookingCustomerAuth) {
+            $group->post('/pending', [$localBookingController, 'createPendingOrder'])->add($localBookingCustomerAuth);
+            $group->post('', [$localBookingController, 'createBooking'])->add($localBookingCustomerAuth);
+            $group->get('/customer', [$localBookingController, 'getAuthenticatedCustomerBookings'])->add($localBookingCustomerAuth);
+            $group->get('/{id}', [$localBookingController, 'getBooking'])->add($localBookingCustomerAuth);
+            $group->put('/{id}/payment-status', [$localBookingController, 'updatePaymentStatus'])->add($localBookingCustomerAuth);
+            $group->get('/customer/{customer_email}', [$localBookingController, 'getCustomerBookings'])->add($localBookingCustomerAuth);
         });
 
         // Public Banner Routes (for frontend display)
@@ -1103,37 +1147,10 @@ class Application
         $this->app->get('/v1/events/{eventId}/effective-hospitalities', [$publicEnhancementsController, 'getEventEffectiveHospitalities']);
         $this->app->get('/v1/events/{eventId}/tickets/{ticketId}/effective-hospitalities', [$publicEnhancementsController, 'getTicketEffectiveHospitalities']);
         
-        // Reservations endpoints
-        $this->app->get('/v1/reservations', [$reservationsController, 'getReservations']);
-        $this->app->post('/v1/reservations', [$reservationsController, 'createReservation']);
-        $this->app->get('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}', [$reservationsController, 'getReservation']);
-        $this->app->put('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}', [$reservationsController, 'updateReservation']);
-        $this->app->delete('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}', [$reservationsController, 'deleteReservation']);
-        $this->app->patch('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}', [$reservationsController, 'patchReservation']);
-        $this->app->get('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}/guestdata', [$reservationsController, 'getReservationGuestData']);
-        $this->app->post('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}/guestdata', [$reservationsController, 'addReservationGuests']);
-        $this->app->post('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}/guests', [$reservationsController, 'addReservationGuestsFlat']);
-        $this->app->get('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}/guestdata/{guest_id:[a-zA-Z0-9_-]+}', [$reservationsController, 'getReservationGuestDetail']);
-        $this->app->put('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}/guestdata/{guest_id:[a-zA-Z0-9_-]+}', [$reservationsController, 'updateReservationGuestDetail']);
-        
-        // Booking endpoints
-        $this->app->get('/v1/bookings', [$bookingsController, 'getBookings']);
-        $this->app->post('/v1/bookings', [$bookingsController, 'createBooking']);
-        $this->app->get('/v1/bookings/{booking_id:[a-zA-Z0-9_-]+}', [$bookingsController, 'getBooking']);
-        $this->app->get('/v1/bookings/reservation/{reservation_id:[a-zA-Z0-9_-]+}', [$bookingsController, 'getBookingsByReservation']);
-        
-        // Booking Orders endpoints
-        $this->app->get('/v1/bookingorders/list', [$bookingOrdersController, 'getBookingOrders']);
-        $this->app->get('/v1/bookingorders/{bookingorder_id:[a-zA-Z0-9_-]+}', [$bookingOrdersController, 'getBookingOrder']);
-        $this->app->get('/v1/bookingorders/{bookingorder_id:[a-zA-Z0-9_-]+}/guestdata', [$bookingOrdersController, 'getBookingOrderGuestData']);
-        $this->app->put('/v1/bookingorders/{bookingorder_id:[a-zA-Z0-9_-]+}/guestdata', [$bookingOrdersController, 'updateBookingOrderGuestData']);
-        $this->app->get('/v1/bookingorders/{bookingorder_id:[a-zA-Z0-9_-]+}/guestdata/{guest_id:[a-zA-Z0-9_-]+}', [$bookingOrdersController, 'getBookingOrderGuestDetail']);
-        $this->app->put('/v1/bookingorders/{bookingorder_id:[a-zA-Z0-9_-]+}/guestdata/{guest_id:[a-zA-Z0-9_-]+}', [$bookingOrdersController, 'updateBookingOrderGuestDetail']);
-        
-        // ETickets endpoints
-        $this->app->get('/v1/etickets', [$eTicketsController, 'listETickets']);
-        $this->app->get('/v1/etickets/download/zip/{bookingorder_id:[a-zA-Z0-9_-]+}', [$eTicketsController, 'getETicketsZipUrl']);
-        $this->app->get('/v1/etickets/download/{bookingorder_id:[a-zA-Z0-9_-]+}/{orderitem_id:[a-zA-Z0-9_-]+}/url/{url:.+}', [$eTicketsController, 'downloadETicket']);
+        // Checkout reservations (signed-in customers)
+        $this->app->post('/v1/reservations', [$reservationsController, 'createReservation'])->add($customerAuthMiddleware);
+        $this->app->post('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}/guestdata', [$reservationsController, 'addReservationGuests'])->add($customerAuthMiddleware);
+        $this->app->post('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}/guests', [$reservationsController, 'addReservationGuestsFlat'])->add($customerAuthMiddleware);
         
         // Search endpoint
         $this->app->get('/v1/search', [$searchController, 'search']);
@@ -1141,7 +1158,6 @@ class Application
         // Status endpoint
         $this->app->get('/v1/status', [$statusController, 'getStatus']);
         
-        // Proxy all other requests to XS2Event API
         $proxyController = new ProxyController(
             $this->httpClient,
             $this->logger,
@@ -1153,12 +1169,57 @@ class Application
                 'backoff_ms' => $this->config->getProxyBackoffMs(),
             ]
         );
-        $this->app->map(
-            ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-            '/v1/[{params:.*}]',
-            [$proxyController, 'handleRequest']
-        );
-        
+
+        // These use our supplier account and can expose any customer's order, so they are for staff only.
+        // Customers use the ownership-checked /api/v1 endpoints instead.
+        $this->app->group('', function (\Slim\Routing\RouteCollectorProxy $group) use (
+            $reservationsController,
+            $bookingsController,
+            $bookingOrdersController,
+            $eTicketsController,
+            $proxyController
+        ) {
+            // Reservations
+            $group->get('/v1/reservations', [$reservationsController, 'getReservations']);
+            $group->get('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}', [$reservationsController, 'getReservation']);
+            $group->put('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}', [$reservationsController, 'updateReservation']);
+            $group->delete('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}', [$reservationsController, 'deleteReservation']);
+            $group->patch('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}', [$reservationsController, 'patchReservation']);
+            $group->get('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}/guestdata', [$reservationsController, 'getReservationGuestData']);
+            $group->get('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}/guestdata/{guest_id:[a-zA-Z0-9_-]+}', [$reservationsController, 'getReservationGuestDetail']);
+            $group->put('/v1/reservations/{reservation_id:[a-zA-Z0-9_-]+}/guestdata/{guest_id:[a-zA-Z0-9_-]+}', [$reservationsController, 'updateReservationGuestDetail']);
+
+            // Booking endpoints
+            $group->get('/v1/bookings', [$bookingsController, 'getBookings']);
+            $group->post('/v1/bookings', [$bookingsController, 'createBooking']);
+            $group->get('/v1/bookings/{booking_id:[a-zA-Z0-9_-]+}', [$bookingsController, 'getBooking']);
+            $group->get('/v1/bookings/reservation/{reservation_id:[a-zA-Z0-9_-]+}', [$bookingsController, 'getBookingsByReservation']);
+
+            // Booking Orders endpoints
+            $group->get('/v1/bookingorders/list', [$bookingOrdersController, 'getBookingOrders']);
+            $group->get('/v1/bookingorders/{bookingorder_id:[a-zA-Z0-9_-]+}', [$bookingOrdersController, 'getBookingOrder']);
+            $group->get('/v1/bookingorders/{bookingorder_id:[a-zA-Z0-9_-]+}/guestdata', [$bookingOrdersController, 'getBookingOrderGuestData']);
+            $group->put('/v1/bookingorders/{bookingorder_id:[a-zA-Z0-9_-]+}/guestdata', [$bookingOrdersController, 'updateBookingOrderGuestData']);
+            $group->get('/v1/bookingorders/{bookingorder_id:[a-zA-Z0-9_-]+}/guestdata/{guest_id:[a-zA-Z0-9_-]+}', [$bookingOrdersController, 'getBookingOrderGuestDetail']);
+            $group->put('/v1/bookingorders/{bookingorder_id:[a-zA-Z0-9_-]+}/guestdata/{guest_id:[a-zA-Z0-9_-]+}', [$bookingOrdersController, 'updateBookingOrderGuestDetail']);
+
+            // ETickets endpoints
+            $group->get('/v1/etickets', [$eTicketsController, 'listETickets']);
+            $group->get('/v1/etickets/download/zip/{bookingorder_id:[a-zA-Z0-9_-]+}', [$eTicketsController, 'getETicketsZipUrl']);
+            $group->get('/v1/etickets/download/{bookingorder_id:[a-zA-Z0-9_-]+}/{orderitem_id:[a-zA-Z0-9_-]+}/url/{url:.+}', [$eTicketsController, 'downloadETicket']);
+
+            // Any other supplier path; must stay last
+            $group->map(
+                ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+                '/v1/[{params:.*}]',
+                [$proxyController, 'handleRequest']
+            );
+        })->add(new RoleMiddleware(['admin', 'super_admin'], $this->logger))->add(new AuthMiddleware(
+            $this->jwtService,
+            $this->userRepository,
+            $this->logger
+        ));
+
         // Add a nice message for the root path
         $this->app->get('/', function (Request $request, Response $response) {
             $response->getBody()->write(json_encode([
@@ -1187,11 +1248,11 @@ class Application
                     'GET /api/v1/static-pages' => 'Get published static pages (public)',
                     'GET /api/v1/static-pages/{key}' => 'Get published page by key (public)',
                     'GET /v1/cities' => 'Get cities list with filtering options',
-                    'GET /v1/reservations' => 'Get, create, update, delete reservations with guest data management',
-                    'GET /v1/bookings' => 'Get, create bookings with comprehensive filtering and reservation tracking',
-                    'GET /v1/bookingorders' => 'Get booking orders with advanced filtering and guest data management',
-                    'GET /v1/etickets' => 'Get, download e-tickets with zip archives and individual PDF downloads',
-                    'ALL /v1/*' => 'XS2Event API proxy'
+                    'GET /v1/reservations' => 'Get, update, delete reservations (admin only)',
+                    'GET /v1/bookings' => 'Get, create bookings (admin only)',
+                    'GET /v1/bookingorders' => 'Get booking orders (admin only)',
+                    'GET /v1/etickets' => 'Get, download e-tickets (admin only)',
+                    'ALL /v1/*' => 'XS2Event API proxy (admin only)'
                 ]
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
             return $response->withHeader('Content-Type', 'application/json');

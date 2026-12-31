@@ -123,7 +123,7 @@ class ReportsService {
       });
 
       // Construct the URL for download
-      const apiUrl = import.meta.env.VITE_API_URL || 'https://api.rondosportstickets.com';
+      const apiUrl = import.meta.env.VITE_API_URL || 'https://api.rondosportstravel.com';
       const token = localStorage.getItem('access_token');
       
       if (!token) {

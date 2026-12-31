@@ -6,6 +6,7 @@ import { cancellationService } from '../services/cancellationService';
 import CancellationRequestModal from '../components/CancellationRequestModal';
 import Toast from '../components/common/Toast';
 import type { ToastType } from '../components/common/Toast';
+import { paymentLabel, ticketOrderLabel } from '../utils/bookingStatusLabels';
 import styles from './BookingsPage.module.css';
 
 interface BookingHospitality {
@@ -53,6 +54,11 @@ interface Booking {
   download_count?: number;
   xs2event_booking_status?: string;
   xs2event_booking_code?: string;
+  reservation_status?: string;
+  reservation_valid_until?: string;
+  customer_payment_status?: string;
+  supplier_booking_status?: string;
+  ticket_fulfillment_status?: string;
   // Cancellation fields
   cancellation_status?: string;
   cancellation_request_id?: number;
@@ -92,13 +98,21 @@ const BookingsPage: React.FC = () => {
         return;
       }
 
-      // Call the API to get customer bookings
+      const accessToken = localStorage.getItem('customer_access_token');
+      if (!accessToken) {
+        setError('Please sign in to view bookings');
+        setLoading(false);
+        return;
+      }
+
+      // Use the authenticated customer-booking endpoint; do not query by email.
       const response = await fetch(
-        `${import.meta.env.VITE_CUSTOMER_API_BASE_URL}/api/v1/local-bookings/customer/${encodeURIComponent(customer.email)}`,
+        `${import.meta.env.VITE_CUSTOMER_API_BASE_URL}/api/v1/local-bookings/customer`,
         {
           method: 'GET',
           headers: {
             'Content-Type': 'application/json',
+            'Authorization': `Bearer ${accessToken}`,
           },
         }
       );
@@ -325,6 +339,7 @@ const BookingsPage: React.FC = () => {
       available: { label: 'Available', color: '#10b981', emoji: '✅' },
       processing: { label: 'Processing', color: '#f59e0b', emoji: '⏳' },
       pending: { label: 'Pending', color: '#6b7280', emoji: '⏰' },
+      external: { label: 'Sent by organiser', color: '#3b82f6', emoji: '✉️' },
       failed: { label: 'Failed', color: '#ef4444', emoji: '❌' }
     };
 
@@ -440,7 +455,12 @@ const BookingsPage: React.FC = () => {
                       </span>
                       {booking.payment_status && (
                         <span className={`${styles.paymentStatus} ${styles[booking.payment_status]}`}>
-                          {booking.payment_status}
+                          {paymentLabel(booking.payment_status === 'partially_refunded' ? booking.payment_status : booking.customer_payment_status || booking.payment_status)}
+                        </span>
+                      )}
+                      {booking.supplier_booking_status && (
+                        <span className={styles.paymentStatus}>
+                          Tickets: {ticketOrderLabel(booking.supplier_booking_status)}
                         </span>
                       )}
                     </div>

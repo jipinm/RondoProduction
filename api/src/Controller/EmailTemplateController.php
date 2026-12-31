@@ -228,10 +228,10 @@ class EmailTemplateController
     private function getDefaultContent(string $eventKey): ?array
     {
         $logoBar    = '<div style="background:#245388;padding:1rem 1.5rem;text-align:center;">'
-            . '<img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:48px;max-width:180px;display:inline-block;" />'
+            . '<img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:48px;max-width:180px;display:inline-block;" />'
             . '</div>';
         $footerBar  = '<div style="background:#245388;padding:1.5rem;text-align:center;">'
-            . '<img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:150px;display:inline-block;margin-bottom:.5rem;" /><br>'
+            . '<img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:150px;display:inline-block;margin-bottom:.5rem;" /><br>'
             . '<p style="margin:.4rem 0 0;color:rgba(255,255,255,.8);font-size:.85rem;">Rondo Sports Travel</p>'
             . '</div>';
 
@@ -339,75 +339,10 @@ class EmailTemplateController
 </html>',
                 'body_text' => "Verify your new email address\n\nHi {{customer_name}},\n\nYou requested to change your email to: {{new_email}}\n\nConfirm this change by visiting:\n{{verify_url}}\n\nIf you did not request this, contact support immediately.\n\n— Rondo Sports Travel",
             ],
-            'booking_confirmation' => [
-                'subject'   => 'Booking Confirmed — {{booking_reference}}',
-                'body_html' => '<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Booking Confirmation</title>
-</head>
-<body style="margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,\'Helvetica Neue\',Arial,sans-serif;background-color:#F7F7F7;color:#1C191D;">
-  <div style="max-width:640px;margin:40px auto;background:#fff;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.1);overflow:hidden;">'
-    . $logoBar . '
-    <div style="background:linear-gradient(135deg,#245388 0%,#83ACDC 100%);padding:2rem;text-align:center;">
-      <div style="width:70px;height:70px;margin:0 auto 1rem;background:rgba(255,255,255,.2);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:2.25rem;color:#fff;">✓</div>
-      <h1 style="margin:0;color:#fff;font-size:2rem;font-weight:700;">Booking Confirmed!</h1>
-      <p style="margin:.5rem 0 0;color:rgba(255,255,255,.9);">Your reservation has been successfully processed</p>
-    </div>
-    <div style="padding:2.5rem;">
-      <p style="font-size:1.05rem;">Dear {{customer_name}},</p>
-      <p>Thank you for your booking! Below are the details of your reservation:</p>
-      <div style="background:#F7F7F7;border-radius:10px;padding:1.5rem;margin:1.5rem 0;border:1px solid #C7D9ED;">
-        <table style="width:100%;border-collapse:collapse;">
-          <tr style="border-bottom:1px solid #C7D9ED;">
-            <td style="padding:.65rem 0;color:#808080;font-weight:500;">Booking ID</td>
-            <td style="padding:.65rem 0;text-align:right;font-family:\'Courier New\',monospace;font-weight:700;color:#245388;">{{booking_id}}</td>
-          </tr>
-          <tr style="border-bottom:1px solid #C7D9ED;">
-            <td style="padding:.65rem 0;color:#808080;font-weight:500;">Booking Reference</td>
-            <td style="padding:.65rem 0;text-align:right;font-family:\'Courier New\',monospace;font-weight:700;color:#83ACDC;">{{booking_reference}}</td>
-          </tr>
-          <tr style="border-bottom:1px solid #C7D9ED;">
-            <td style="padding:.65rem 0;color:#808080;font-weight:500;">Event</td>
-            <td style="padding:.65rem 0;text-align:right;font-weight:600;">{{event_name}}</td>
-          </tr>
-          <tr style="border-bottom:1px solid #C7D9ED;">
-            <td style="padding:.65rem 0;color:#808080;font-weight:500;">Date</td>
-            <td style="padding:.65rem 0;text-align:right;font-weight:600;">{{event_date}}</td>
-          </tr>
-          <tr style="border-bottom:1px solid #C7D9ED;">
-            <td style="padding:.65rem 0;color:#808080;font-weight:500;">Venue</td>
-            <td style="padding:.65rem 0;text-align:right;font-weight:600;">{{venue_name}}</td>
-          </tr>
-          <tr style="border-bottom:1px solid #C7D9ED;">
-            <td style="padding:.65rem 0;color:#808080;font-weight:500;">Tickets</td>
-            <td style="padding:.65rem 0;text-align:right;font-weight:600;">{{ticket_count}}</td>
-          </tr>
-          <tr>
-            <td style="padding:.65rem 0;color:#808080;font-weight:500;">Total</td>
-            <td style="padding:.65rem 0;text-align:right;font-size:1.15rem;font-weight:700;color:#245388;">{{total_amount}} {{currency}}</td>
-          </tr>
-        </table>
-      </div>
-      <div style="background:#C7D9ED;border-radius:10px;padding:1.25rem 1.5rem;border:1px solid #DD938C;margin:1.5rem 0;">
-        <h3 style="margin:0 0 .75rem;color:#C0504C;font-size:1.1rem;">Next Steps</h3>
-        <ul style="margin:0;padding-left:1.5rem;color:#1C191D;">
-          <li style="margin-bottom:.4rem;">Keep this email as your booking reference.</li>
-          <li style="margin-bottom:.4rem;">Your e-tickets will be delivered separately.</li>
-          <li>Contact support if you have any questions.</li>
-        </ul>
-      </div>
-    </div>'
-    . $footerBar . '
-  </div>
-</body>
-</html>',
-                'body_text' => "Booking Confirmed!\n\nDear {{customer_name}},\n\nThank you for your booking!\n\nBooking ID:        {{booking_id}}\nBooking Reference: {{booking_reference}}\nEvent:             {{event_name}}\nDate:              {{event_date}}\nVenue:             {{venue_name}}\nTickets:           {{ticket_count}}\nTotal:             {{total_amount}} {{currency}}\n\nKeep this email as your booking reference. Your e-tickets will be delivered separately.\n\n— Rondo Sports Travel",
-            ],
         ];
 
-        return $defaults[$eventKey] ?? null;
+        return $defaults[$eventKey]
+            ?? (require __DIR__ . '/../Config/email_template_defaults.php')[$eventKey]
+            ?? null;
     }
 }

@@ -27,12 +27,12 @@ class AppConfig
         $this->baseUrl = $apiBaseFromEnv !== '' ? $apiBaseFromEnv : $fallbackBase;
         
         // Get APP_URL for public asset URLs
-        $this->appUrl = $this->getString($env, 'APP_URL', 'http://rondoapi.local');
+        $this->appUrl = $this->getString($env, 'APP_URL', 'https://api.rondosportstravel.com');
         
         $this->apiKey = $this->getString($env, 'API_KEY', '');
         
         // CORS Configuration
-        $this->corsAllowedOrigins = $this->getString($env, 'CORS_ALLOWED_ORIGINS', '*');
+        $this->corsAllowedOrigins = $this->getString($env, 'CORS_ALLOWED_ORIGINS', 'https://rondosportstravel.com,https://www.rondosportstravel.com,https://admin.rondosportstravel.com');
         $this->corsAllowCredentials = $this->getBool($env, 'CORS_ALLOW_CREDENTIALS', true);
         $this->corsMaxAge = $this->getInt($env, 'CORS_MAX_AGE', 86400);
         

@@ -1,8 +1,8 @@
-# Environment files
-.env
-.env.production
-.env.local
-.env.*.local
+# Environment files (temporarily disabled for local dev)
+# .env
+# .env.production
+# .env.local
+# .env.*.local
 
 # Vendor directory
 vendor/

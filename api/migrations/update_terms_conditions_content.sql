@@ -23,7 +23,7 @@ SET
     <li><strong>Rondo Sports Travel:</strong> the private limited company incorporated under Ras al Khaimah law as Rondo Sports Tickets.</li>
     <li><strong>Products:</strong> products, other than services, offered by Rondo.</li>
     <li><strong>Ticket:</strong> an admission ticket for the Event.</li>
-    <li><strong>Website:</strong> Rondo&rsquo;s domain name website: <a href="https://www.rondosportstickets.com" target="_blank" rel="noopener noreferrer">www.rondosportstickets.com</a> and domain names yet to be added.</li>
+    <li><strong>Website:</strong> Rondo&rsquo;s domain name website: <a href="https://www.rondosportstravel.com" target="_blank" rel="noopener noreferrer">www.rondosportstravel.com</a>.</li>
 </ul>
 
 <h2>Applicability</h2>

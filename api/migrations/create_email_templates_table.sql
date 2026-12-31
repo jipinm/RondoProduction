@@ -39,7 +39,7 @@ INSERT INTO email_templates (event_key, event_label, subject, body_html, body_te
 <body style="margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,''Segoe UI'',Roboto,''Helvetica Neue'',Arial,sans-serif;background-color:#F7F7F7;color:#1C191D;">
   <div style="max-width:600px;margin:40px auto;background:#fff;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.1);overflow:hidden;">
     <div style="background:#245388;padding:1rem 1.5rem;text-align:center;">
-      <img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:48px;max-width:180px;display:inline-block;" />
+      <img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:48px;max-width:180px;display:inline-block;" />
     </div>
     <div style="background:linear-gradient(135deg,#245388 0%,#83ACDC 100%);padding:2rem;text-align:center;">
       <h1 style="margin:0;color:#fff;font-size:1.75rem;font-weight:700;">Verify Your Email</h1>
@@ -58,7 +58,7 @@ INSERT INTO email_templates (event_key, event_label, subject, body_html, body_te
       <p style="color:#808080;font-size:.85rem;">If you did not create an account, you can safely ignore this email.</p>
     </div>
     <div style="background:#245388;padding:1.5rem;text-align:center;">
-      <img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:150px;display:inline-block;margin-bottom:.5rem;" /><br>
+      <img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:150px;display:inline-block;margin-bottom:.5rem;" /><br>
       <p style="margin:.4rem 0 0;color:rgba(255,255,255,.8);font-size:.85rem;">Rondo Sports Travel</p>
     </div>
   </div>
@@ -92,7 +92,7 @@ If you did not create an account, ignore this email.
 <body style="margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,''Segoe UI'',Roboto,''Helvetica Neue'',Arial,sans-serif;background-color:#F7F7F7;color:#1C191D;">
   <div style="max-width:600px;margin:40px auto;background:#fff;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.1);overflow:hidden;">
     <div style="background:#245388;padding:1rem 1.5rem;text-align:center;">
-      <img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:48px;max-width:180px;display:inline-block;" />
+      <img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:48px;max-width:180px;display:inline-block;" />
     </div>
     <div style="background:linear-gradient(135deg,#C0504C 0%,#DD938C 100%);padding:2rem;text-align:center;">
       <h1 style="margin:0;color:#fff;font-size:1.75rem;font-weight:700;">Reset Your Password</h1>
@@ -111,7 +111,7 @@ If you did not create an account, ignore this email.
       <p style="color:#808080;font-size:.85rem;">If you did not request a password reset, you can safely ignore this email — your password will not be changed.</p>
     </div>
     <div style="background:#245388;padding:1.5rem;text-align:center;">
-      <img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:150px;display:inline-block;margin-bottom:.5rem;" /><br>
+      <img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:150px;display:inline-block;margin-bottom:.5rem;" /><br>
       <p style="margin:.4rem 0 0;color:rgba(255,255,255,.8);font-size:.85rem;">Rondo Sports Travel</p>
     </div>
   </div>
@@ -144,7 +144,7 @@ If you did not request this, ignore this email.
 <body style="margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,''Segoe UI'',Roboto,''Helvetica Neue'',Arial,sans-serif;background-color:#F7F7F7;color:#1C191D;">
   <div style="max-width:600px;margin:40px auto;background:#fff;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.1);overflow:hidden;">
     <div style="background:#245388;padding:1rem 1.5rem;text-align:center;">
-      <img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:48px;max-width:180px;display:inline-block;" />
+      <img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:48px;max-width:180px;display:inline-block;" />
     </div>
     <div style="background:linear-gradient(135deg,#245388 0%,#83ACDC 100%);padding:2rem;text-align:center;">
       <h1 style="margin:0;color:#fff;font-size:1.75rem;font-weight:700;">Confirm Email Change</h1>
@@ -164,7 +164,7 @@ If you did not request this, ignore this email.
       <p style="color:#808080;font-size:.85rem;">If you did not request this change, please contact support immediately.</p>
     </div>
     <div style="background:#245388;padding:1.5rem;text-align:center;">
-      <img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:150px;display:inline-block;margin-bottom:.5rem;" /><br>
+      <img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:150px;display:inline-block;margin-bottom:.5rem;" /><br>
       <p style="margin:.4rem 0 0;color:rgba(255,255,255,.8);font-size:.85rem;">Rondo Sports Travel</p>
     </div>
   </div>
@@ -199,7 +199,7 @@ If you did not request this, contact support immediately.
 <body style="margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,''Segoe UI'',Roboto,''Helvetica Neue'',Arial,sans-serif;background-color:#F7F7F7;color:#1C191D;">
   <div style="max-width:640px;margin:40px auto;background:#fff;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.1);overflow:hidden;">
     <div style="background:#245388;padding:1rem 1.5rem;text-align:center;">
-      <img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:48px;max-width:180px;display:inline-block;" />
+      <img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:48px;max-width:180px;display:inline-block;" />
     </div>
     <div style="background:linear-gradient(135deg,#245388 0%,#83ACDC 100%);padding:2rem;text-align:center;">
       <div style="width:70px;height:70px;margin:0 auto 1rem;background:rgba(255,255,255,.2);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:2.25rem;color:#fff;">✓</div>
@@ -251,7 +251,7 @@ If you did not request this, contact support immediately.
       </div>
     </div>
     <div style="background:#245388;padding:1.5rem;text-align:center;">
-      <img src="https://rondosportstickets.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:150px;display:inline-block;margin-bottom:.5rem;" /><br>
+      <img src="https://www.rondosportstravel.com/logo.png" alt="Rondo Sports Travel" style="height:36px;max-width:150px;display:inline-block;margin-bottom:.5rem;" /><br>
       <p style="margin:.4rem 0 0;color:rgba(255,255,255,.8);font-size:.85rem;">Rondo Sports Travel</p>
     </div>
   </div>

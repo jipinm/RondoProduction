@@ -172,6 +172,83 @@ const BookingDetailsModal: React.FC<BookingDetailsModalProps> = ({ booking, onCl
                 {formatLabel(booking.payment_status)}
               </span>
             </div>
+            <div className={styles.bookingInfoItem}>
+              <span className={styles.bookingInfoLabel}>Payment Dimension:</span>
+              <span className={styles.bookingInfoValue}>{booking.customer_payment_status || 'not_started'}</span>
+            </div>
+            <div className={styles.bookingInfoItem}>
+              <span className={styles.bookingInfoLabel}>Supplier Booking:</span>
+              <span className={styles.bookingInfoValue}>{booking.supplier_booking_status || 'not_started'}</span>
+            </div>
+            <div className={styles.bookingInfoItem}>
+              <span className={styles.bookingInfoLabel}>Reservation:</span>
+              <span className={styles.bookingInfoValue}>{booking.reservation_status || 'not_created'}</span>
+            </div>
+            {booking.reservation_valid_until && (
+              <div className={styles.bookingInfoItem}>
+                <span className={styles.bookingInfoLabel}>Reservation Deadline:</span>
+                <span className={styles.bookingInfoValue}>{formatDate(booking.reservation_valid_until)}</span>
+              </div>
+            )}
+            <div className={styles.bookingInfoItem}>
+              <span className={styles.bookingInfoLabel}>Ticket Fulfillment:</span>
+              <span className={styles.bookingInfoValue}>{booking.ticket_fulfillment_status || 'pending'}</span>
+            </div>
+            {booking.manual_review_reason && (
+              <div className={styles.bookingInfoItem} style={{ gridColumn: '1 / -1' }}>
+                <span className={styles.bookingInfoLabel}>Recovery Reason:</span>
+                <span className={styles.bookingInfoValue}>{booking.manual_review_reason}</span>
+              </div>
+            )}
+            {booking.next_retry_at && (
+              <div className={styles.bookingInfoItem}>
+                <span className={styles.bookingInfoLabel}>Next Retry:</span>
+                <span className={styles.bookingInfoValue}>{formatDate(booking.next_retry_at)}</span>
+              </div>
+            )}
+            {booking.audit?.attempts && booking.audit.attempts.length > 0 && (
+              <div className={styles.bookingInfoItem} style={{ gridColumn: '1 / -1' }}>
+                <span className={styles.bookingInfoLabel}>Chronological Attempts:</span>
+                <div style={{ maxHeight: '180px', overflow: 'auto' }}>
+                  {booking.audit.attempts.map((attempt, index) => (
+                    <div key={`${attempt.correlation_id}-${index}`} style={{ padding: '6px 0', borderBottom: '1px solid #eee' }}>
+                      {attempt.operation} #{attempt.attempt_number} — {attempt.outcome_classification}
+                      {attempt.http_status ? ` (HTTP ${attempt.http_status})` : ''}
+                      {' — '}{attempt.started_at}
+                      {attempt.sanitized_error ? ` — ${attempt.sanitized_error}` : ''}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {booking.audit?.status_history && booking.audit.status_history.length > 0 && (
+              <div className={styles.bookingInfoItem} style={{ gridColumn: '1 / -1' }}>
+                <span className={styles.bookingInfoLabel}>State Timeline:</span>
+                <div>
+                  {booking.audit.status_history.map((entry, index) => (
+                    <div key={`${entry.created_at}-${index}`} style={{ padding: '4px 0' }}>
+                      {entry.created_at}: {entry.dimension} {entry.old_state || 'none'} → {entry.new_state}
+                      {entry.source ? ` (${entry.source})` : ''}
+                      {entry.reason ? ` — ${entry.reason}` : ''}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {booking.audit?.notifications && booking.audit.notifications.length > 0 && (
+              <div className={styles.bookingInfoItem} style={{ gridColumn: '1 / -1' }}>
+                <span className={styles.bookingInfoLabel}>Notification Delivery:</span>
+                <div>
+                  {booking.audit.notifications.map((notification) => (
+                    <div key={notification.id} style={{ padding: '4px 0' }}>
+                      {notification.event_key} — {notification.delivery_state}
+                      {notification.sent_at ? ` — sent ${notification.sent_at}` : ''}
+                      {notification.read_at ? ` — read ${notification.read_at}` : ''}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             {booking.payment_intent_id && (
               <div className={styles.bookingInfoItem}>
                 <span className={styles.bookingInfoLabel}>Payment ID (Transaction ID):</span>

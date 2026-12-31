@@ -18,6 +18,145 @@ class BookingRepository
         $this->db = $db;
     }
 
+    public function claimWebhookEvent(string $eventId, string $eventType): bool
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            'INSERT IGNORE INTO stripe_webhook_events (event_id, event_type) VALUES (?, ?)'
+        );
+        $stmt->execute([$eventId, $eventType]);
+        return $stmt->rowCount() === 1;
+    }
+
+    public function unclaimWebhookEvent(string $eventId): void
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            'DELETE FROM stripe_webhook_events WHERE event_id=?'
+        );
+        $stmt->execute([$eventId]);
+    }
+
+    public function recordStatusHistory(
+        int $bookingId,
+        string $dimension,
+        ?string $oldState,
+        string $newState,
+        string $source,
+        ?string $reason = null,
+        ?string $correlationId = null
+    ): void {
+        $stmt = $this->db->getConnection()->prepare(
+            'INSERT INTO booking_status_history
+             (booking_id, dimension, old_state, new_state, source, reason, correlation_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?)'
+        );
+        $stmt->execute([$bookingId, $dimension, $oldState, $newState, $source, $reason, $correlationId]);
+    }
+
+    public function getBookingAudit(int $bookingId): array
+    {
+        $pdo = $this->db->getConnection();
+        $attempts = $pdo->prepare(
+            'SELECT operation, attempt_number, correlation_id, started_at, finished_at,
+                    http_status, provider_object_ids, outcome_classification, retryable, sanitized_error, created_at
+             FROM booking_attempts WHERE booking_id=? ORDER BY started_at ASC, id ASC'
+        );
+        $attempts->execute([$bookingId]);
+        $history = $pdo->prepare(
+            'SELECT dimension, old_state, new_state, source, reason, correlation_id, created_at
+             FROM booking_status_history WHERE booking_id=? ORDER BY created_at ASC, id ASC'
+        );
+        $history->execute([$bookingId]);
+        $notifications = $pdo->prepare(
+            'SELECT id, event_key, recipient_channel, delivery_state, retry_count, next_attempt_at,
+                    provider_response_reference, sent_at, read_at, created_at
+             FROM notification_outbox WHERE booking_id=? ORDER BY created_at DESC'
+        );
+        $notifications->execute([$bookingId]);
+        return [
+            'attempts' => $attempts->fetchAll(PDO::FETCH_ASSOC),
+            'status_history' => $history->fetchAll(PDO::FETCH_ASSOC),
+            'notifications' => $notifications->fetchAll(PDO::FETCH_ASSOC)
+        ];
+    }
+
+    public function getNotifications(int $limit = 50): array
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            "SELECT id, booking_id, event_key, recipient_channel, dedupe_key, payload_json,
+                    delivery_state, retry_count, next_attempt_at, provider_response_reference,
+                    sent_at, read_at, created_at
+             FROM notification_outbox
+             WHERE recipient_channel IN ('admin','dashboard')
+             ORDER BY created_at DESC LIMIT ?"
+        );
+        $stmt->execute([$limit]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as &$row) {
+            $row['payload'] = json_decode($row['payload_json'] ?: '{}', true) ?: [];
+            unset($row['payload_json']);
+        }
+        return $rows;
+    }
+
+    public function enqueueBookingJob(int $bookingId, string $jobType = 'reconcile_supplier'): bool
+    {
+        $booking = $this->getBookingById($bookingId);
+        $dedupe = 'booking_' . $bookingId . '_' . $jobType . '_active';
+        $deadline = $booking['reservation_valid_until'] ?? null;
+        $stmt = $this->db->getConnection()->prepare(
+            "INSERT IGNORE INTO booking_jobs
+             (booking_id, job_type, due_at, reservation_deadline, dedupe_key)
+             VALUES (?, ?, NOW(), ?, ?)"
+        );
+        $stmt->execute([$bookingId, $jobType, $deadline, $dedupe]);
+        return $stmt->rowCount() === 1;
+    }
+
+    public function enqueueNotification(
+        int $bookingId,
+        string $eventKey,
+        string $channel,
+        string $recipient,
+        array $payload,
+        string $occurrence = ''
+    ): bool {
+        $dedupe = 'notification_' . $bookingId . '_' . $eventKey . '_' . $channel
+            . ($occurrence === '' ? '' : '_' . $occurrence);
+        $stmt = $this->db->getConnection()->prepare(
+            "INSERT IGNORE INTO notification_outbox
+             (booking_id, event_key, recipient_channel, recipient, dedupe_key, payload_json, delivery_state, next_attempt_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending', NOW())"
+        );
+        $stmt->execute([
+            $bookingId,
+            $eventKey,
+            $channel,
+            $recipient,
+            $dedupe,
+            json_encode($payload, JSON_UNESCAPED_SLASHES)
+        ]);
+        return $stmt->rowCount() === 1;
+    }
+
+    public function markNotificationRead(int $id): bool
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            'UPDATE notification_outbox SET read_at=NOW() WHERE id=?'
+        );
+        $stmt->execute([$id]);
+        return $stmt->rowCount() === 1;
+    }
+
+    public function markAllNotificationsRead(): int
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            "UPDATE notification_outbox SET read_at=NOW()
+             WHERE recipient_channel IN ('admin','dashboard') AND read_at IS NULL"
+        );
+        $stmt->execute();
+        return $stmt->rowCount();
+    }
+
     /**
      * Get bookings with pagination and filters
      */
@@ -145,6 +284,16 @@ class BookingRepository
                     b.xs2event_synced_at,
                     b.xs2event_sync_attempts,
                     b.xs2event_last_error,
+                    b.order_key,
+                    b.amount_minor_units,
+                    b.reservation_status,
+                    b.reservation_valid_until,
+                    b.customer_payment_status,
+                    b.supplier_booking_status,
+                    b.ticket_fulfillment_status,
+                    b.manual_review_reason,
+                    b.next_retry_at,
+                    b.refund_status,
                     -- E-Ticket fields
                     b.eticket_status,
                     b.eticket_available_date,
@@ -519,6 +668,14 @@ class BookingRepository
                     b.download_count,
                     b.xs2event_booking_status,
                     b.xs2event_booking_code,
+                    b.reservation_status,
+                    b.reservation_valid_until,
+                    b.customer_payment_status,
+                    b.supplier_booking_status,
+                    b.ticket_fulfillment_status,
+                    b.manual_review_reason,
+                    b.next_retry_at,
+                    b.refund_status,
                     b.cancellation_status,
                     b.cancellation_date,
                     bcr.id AS cancellation_request_id,
@@ -622,7 +779,15 @@ class BookingRepository
                 event_start_time,
                 api_data,
                 customer_notes,
-                source
+                source,
+                order_key,
+                amount_minor_units,
+                reservation_status,
+                reservation_valid_until,
+                reservation_response,
+                customer_payment_status,
+                supplier_booking_status,
+                ticket_fulfillment_status
             ) VALUES (
                 :booking_reference,
                 :api_reservation_id,
@@ -655,7 +820,15 @@ class BookingRepository
                 :event_start_time,
                 :api_data,
                 :customer_notes,
-                :source
+                :source,
+                :order_key,
+                :amount_minor_units,
+                :reservation_status,
+                :reservation_valid_until,
+                :reservation_response,
+                :customer_payment_status,
+                :supplier_booking_status,
+                :ticket_fulfillment_status
             )";
             
             $stmt = $this->db->getConnection()->prepare($sql);
@@ -693,7 +866,15 @@ class BookingRepository
                 'event_start_time' => null,
                 'api_data' => null,
                 'customer_notes' => null,
-                'source' => 'website'
+                'source' => 'website',
+                'order_key' => null,
+                'amount_minor_units' => null,
+                'reservation_status' => 'not_created',
+                'reservation_valid_until' => null,
+                'reservation_response' => null,
+                'customer_payment_status' => 'not_started',
+                'supplier_booking_status' => 'not_started',
+                'ticket_fulfillment_status' => 'pending'
             ];
             
             $data = array_merge($defaults, $bookingData);
@@ -717,7 +898,10 @@ class BookingRepository
                 'payment_intent_id', 'stripe_payment_method_id', 'stripe_customer_id', 'stripe_charge_id',
                 'payment_gateway_response', 'payment_gateway_fee', 'status', 'payment_status',
                 'payment_completed_at', 'ticket_count', 'seat_info', 'ticket_info', 'category_name',
-                'event_start_time', 'api_data', 'customer_notes', 'source'
+                'event_start_time', 'api_data', 'customer_notes', 'source',
+                'order_key', 'amount_minor_units', 'reservation_status', 'reservation_valid_until',
+                'reservation_response', 'customer_payment_status', 'supplier_booking_status',
+                'ticket_fulfillment_status'
             ];
             
             $filteredData = array_intersect_key($data, array_flip($allowedFields));
@@ -809,6 +993,59 @@ class BookingRepository
     /**
      * Find booking by ID
      */
+    public function findByOrderKey(string $orderKey): ?array
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            'SELECT * FROM bookings WHERE order_key = ? LIMIT 1'
+        );
+        $stmt->execute([$orderKey]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    }
+
+    public function checkPendingOrderRateLimit(string $ipHash, int $limit = 30): bool
+    {
+        $pdo = $this->db->getConnection();
+        $pdo->prepare('DELETE FROM booking_creation_attempts WHERE created_at < DATE_SUB(NOW(), INTERVAL 1 HOUR)')
+            ->execute();
+        $countStmt = $pdo->prepare(
+            'SELECT COUNT(*) FROM booking_creation_attempts WHERE ip_hash=? AND created_at >= DATE_SUB(NOW(), INTERVAL 1 HOUR)'
+        );
+        $countStmt->execute([$ipHash]);
+        if ((int)$countStmt->fetchColumn() >= $limit) {
+            return false;
+        }
+        return true;
+    }
+
+    public function recordPendingOrderAttempt(string $ipHash, ?string $orderKey): void
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            'INSERT INTO booking_creation_attempts (ip_hash, order_key) VALUES (?, ?)'
+        );
+        $stmt->execute([$ipHash, $orderKey]);
+    }
+
+    public function findByPaymentIntentId(string $paymentIntentId): ?array
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            'SELECT * FROM bookings WHERE payment_intent_id = ? LIMIT 1'
+        );
+        $stmt->execute([$paymentIntentId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    }
+
+    public function findByStripeChargeId(string $chargeId): ?array
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            'SELECT * FROM bookings WHERE stripe_charge_id = ? LIMIT 1'
+        );
+        $stmt->execute([$chargeId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    }
+
     public function findById(int $bookingId): ?array
     {
         try {
@@ -822,6 +1059,186 @@ class BookingRepository
         } catch (PDOException $e) {
             throw new Exception("Database error while finding booking: " . $e->getMessage());
         }
+    }
+
+    public function findByApiBookingId(string $apiBookingId): ?array
+    {
+        $stmt = $this->db->getConnection()->prepare('SELECT * FROM bookings WHERE api_booking_id = ? LIMIT 1');
+        $stmt->execute([$apiBookingId]);
+        return $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+    }
+
+    /**
+     * Recent bookings that reached the payment form but have no payment result yet
+     */
+    public function getUnverifiedPayments(int $limit = 20): array
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            "SELECT id, payment_intent_id FROM bookings
+             WHERE payment_intent_id IS NOT NULL
+               AND customer_payment_status IN ('not_started','failed')
+               AND created_at >= DATE_SUB(NOW(), INTERVAL 3 HOUR)
+             ORDER BY created_at DESC LIMIT ?"
+        );
+        $stmt->execute([$limit]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * Confirmed bookings whose tickets are still outstanding and due for another check
+     */
+    public function getBookingsAwaitingTickets(int $recheckMinutes = 15, int $limit = 50): array
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            "SELECT id, api_booking_id FROM bookings
+             WHERE api_booking_id IS NOT NULL
+               AND supplier_booking_status = 'accepted'
+               AND customer_payment_status = 'captured'
+               AND status NOT IN ('cancelled','refunded','expired')
+               AND COALESCE(eticket_status, 'pending') NOT IN ('available','external')
+               AND event_date >= DATE_SUB(NOW(), INTERVAL 1 DAY)
+               AND (last_sync_at IS NULL OR last_sync_at <= DATE_SUB(NOW(), INTERVAL ? MINUTE))
+             ORDER BY last_sync_at ASC LIMIT ?"
+        );
+        $stmt->execute([$recheckMinutes, $limit]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * Recent paid bookings that no job was ever queued for, e.g. a missed Stripe event
+     */
+    public function getPaidBookingsWithoutJob(int $limit = 25): array
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            "SELECT b.id FROM bookings b
+             WHERE b.customer_payment_status IN ('captured','authorized')
+               AND b.supplier_booking_status = 'not_started'
+               AND b.api_booking_id IS NULL
+               AND b.status NOT IN ('cancelled','refunded','expired')
+               AND b.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+               AND NOT EXISTS (SELECT 1 FROM booking_jobs j WHERE j.booking_id = b.id)
+             LIMIT ?"
+        );
+        $stmt->execute([$limit]);
+        return array_column($stmt->fetchAll(PDO::FETCH_ASSOC), 'id');
+    }
+
+    /**
+     * Recent paid bookings that automatic processing stopped on and nobody was emailed about.
+     * last_outcome is 'definitive_failure' only if the supplier is known to hold no booking.
+     */
+    public function getFailedPaidBookings(int $limit = 25): array
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            "SELECT b.id, j.last_error AS job_error,
+                    (SELECT a.outcome_classification FROM booking_attempts a
+                     WHERE a.booking_id = b.id AND a.operation IN ('supplier_lookup','create_booking')
+                     ORDER BY a.id DESC LIMIT 1) AS last_outcome
+             FROM bookings b
+             JOIN booking_jobs j ON j.booking_id = b.id AND j.job_type = 'reconcile_supplier'
+             WHERE b.status NOT IN ('cancelled','refunded','expired')
+               AND b.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+               AND (
+                    (b.supplier_booking_status <> 'accepted'
+                     AND b.customer_payment_status IN ('captured','authorized','cancel_pending')
+                     AND j.status IN ('dead_letter','manual_review'))
+                    OR (b.supplier_booking_status = 'accepted' AND b.customer_payment_status = 'cancel_pending')
+               )
+               AND NOT EXISTS (
+                    SELECT 1 FROM notification_outbox n
+                    WHERE n.booking_id = b.id AND n.recipient_channel = 'admin_email'
+                      AND n.event_key IN ('admin_booking_attention','admin_supplier_cancelled')
+               )
+             ORDER BY b.id LIMIT ?"
+        );
+        $stmt->execute([$limit]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * Confirmed bookings within three days of the event that still have no tickets.
+     * Bookings younger than an hour are skipped: last-minute tickets need time to arrive.
+     */
+    public function getLateTicketBookings(): array
+    {
+        return $this->db->getConnection()->query(
+            "SELECT id, TIMESTAMPDIFF(HOUR, NOW(), event_date) AS hours_left FROM bookings
+             WHERE api_booking_id IS NOT NULL
+               AND supplier_booking_status = 'accepted'
+               AND customer_payment_status = 'captured'
+               AND status NOT IN ('cancelled','refunded','expired')
+               AND cancellation_status NOT IN ('approved','cancelled')
+               AND COALESCE(eticket_status, 'pending') NOT IN ('available','external')
+               AND event_date BETWEEN NOW() AND DATE_ADD(NOW(), INTERVAL 3 DAY)
+               AND created_at <= DATE_SUB(NOW(), INTERVAL 1 HOUR)
+             ORDER BY event_date"
+        )->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /** Emails that ran out of retries and that staff have not been told about yet */
+    public function getUnreportedDeadEmails(int $limit = 25): array
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            "SELECT n.id, n.booking_id, n.event_key, n.recipient_channel, n.recipient, t.event_label
+             FROM notification_outbox n
+             LEFT JOIN email_templates t ON t.event_key = n.event_key
+             WHERE n.delivery_state = 'dead_letter'
+               AND n.booking_id IS NOT NULL
+               AND n.event_key <> 'admin_email_failed'
+               AND COALESCE(n.provider_response_reference, '') NOT IN ('booking-closed','booking-since-confirmed','reported-to-staff')
+               AND n.updated_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+             ORDER BY n.id LIMIT ?"
+        );
+        $stmt->execute([$limit]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function markDeadEmailReported(int $outboxId): void
+    {
+        $this->db->getConnection()->prepare(
+            "UPDATE notification_outbox SET provider_response_reference = 'reported-to-staff' WHERE id = ?"
+        )->execute([$outboxId]);
+    }
+
+    public function getLatestFailureNotice(int $bookingId): ?string
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            "SELECT event_key FROM notification_outbox
+             WHERE booking_id = ? AND recipient_channel = 'customer'
+               AND event_key IN ('booking_failed_final','booking_needs_review')
+             ORDER BY id DESC LIMIT 1"
+        );
+        $stmt->execute([$bookingId]);
+        return $stmt->fetchColumn() ?: null;
+    }
+
+    public function getStoppedWorkers(): array
+    {
+        return (new \XS2EventProxy\Service\WorkerMonitor($this->db->getConnection()))->getStopped();
+    }
+
+    /** Staff alerts go to BOOKING_ALERT_EMAILS, or to every active admin if it is not set */
+    public function getStaffAlertEmails(): array
+    {
+        $configured = array_filter(
+            array_map('trim', explode(',', (string)($_ENV['BOOKING_ALERT_EMAILS'] ?? ''))),
+            static fn(string $email): bool => filter_var($email, FILTER_VALIDATE_EMAIL) !== false
+        );
+        return $configured ?: array_column($this->db->getConnection()->query(
+            "SELECT email FROM admin_users WHERE status='active' AND role IN ('super_admin','admin')"
+        )->fetchAll(PDO::FETCH_ASSOC), 'email');
+    }
+
+    public function recordTicketCheck(int $bookingId, string $fulfillmentStatus, ?string $logisticStatus, ?string $channel): void
+    {
+        $this->db->getConnection()->prepare(
+            "UPDATE bookings
+             SET ticket_fulfillment_status = ?,
+                 xs2event_logistic_status = COALESCE(?, xs2event_logistic_status),
+                 xs2event_distribution_channel = COALESCE(?, xs2event_distribution_channel),
+                 last_sync_at = NOW()
+             WHERE id = ?"
+        )->execute([$fulfillmentStatus, $logisticStatus, $channel, $bookingId]);
     }
 
     /**
@@ -858,7 +1275,7 @@ class BookingRepository
     public function updateXS2EventStatus(
         int $bookingId, 
         string $status, 
-        string $logisticStatus,
+        ?string $logisticStatus,
         ?string $distributionChannel = null,
         ?string $bookingCode = null
     ): bool {
@@ -929,8 +1346,8 @@ class BookingRepository
                         c.email as customer_email
                     FROM bookings b
                     LEFT JOIN customer_users c ON b.customer_user_id = c.id
-                    WHERE b.api_booking_id IS NULL 
-                      AND b.payment_status = 'succeeded'
+                    WHERE b.api_booking_id IS NULL
+                      AND b.payment_status IN ('completed', 'paid', 'succeeded')
                       AND b.status != 'cancelled'
                     ORDER BY b.created_at ASC
                     LIMIT ?";
@@ -1821,65 +2238,45 @@ class BookingRepository
     }
 
     /**
-     * Update refund details for a booking
-     * 
-     * @param int $bookingId Booking ID
-     * @param string $refundId Stripe refund ID (re_xxx)
-     * @param float $refundAmount Amount refunded
-     * @param string $refundReason Reason for refund
-     * @param string $paymentStatus New payment status (refunded or partially_refunded)
-     * @param string $adminNotes Admin notes about the refund
-     * @return bool Success status
+     * Store who/why details of a refund. Amounts and statuses are handled by RefundRecorder.
      */
-    public function updateRefundDetails(
-        int $bookingId,
-        string $refundId,
-        float $refundAmount,
-        string $refundReason,
-        string $paymentStatus,
-        string $adminNotes = ''
-    ): bool {
-        try {
-            $this->db->getConnection()->beginTransaction();
+    public function updateRefundDetails(int $bookingId, string $refundId, string $refundReason, string $adminNotes = ''): bool
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            "UPDATE bookings
+             SET refund_id = ?, refund_reason = ?,
+                 admin_notes = CONCAT(COALESCE(admin_notes, ''), '\n[Refund] ', ?),
+                 updated_at = NOW()
+             WHERE id = ?"
+        );
+        return $stmt->execute([$refundId, $refundReason, $adminNotes, $bookingId]) && $stmt->rowCount() > 0;
+    }
 
-            // Get current refund amount if any
-            $currentBooking = $this->findById($bookingId);
-            $totalRefunded = ($currentBooking['refund_amount'] ?? 0) + $refundAmount;
-
-            $sql = "UPDATE bookings 
-                    SET refund_id = :refund_id,
-                        refund_amount = :refund_amount,
-                        refund_reason = :refund_reason,
-                        refunded_at = NOW(),
-                        payment_status = :payment_status,
-                        admin_notes = CONCAT(COALESCE(admin_notes, ''), '\n[Refund] ', :admin_notes),
-                        updated_at = NOW()
-                    WHERE id = :booking_id";
-
-            $stmt = $this->db->getConnection()->prepare($sql);
-            $success = $stmt->execute([
-                ':refund_id' => $refundId,
-                ':refund_amount' => $totalRefunded,
-                ':refund_reason' => $refundReason,
-                ':payment_status' => $paymentStatus,
-                ':admin_notes' => $adminNotes,
-                ':booking_id' => $bookingId
-            ]);
-
-            if ($success && $stmt->rowCount() > 0) {
-                $this->db->getConnection()->commit();
-                return true;
-            }
-
-            $this->db->getConnection()->rollBack();
-            return false;
-
-        } catch (PDOException $e) {
-            if ($this->db->getConnection()->inTransaction()) {
-                $this->db->getConnection()->rollBack();
-            }
-            throw new Exception("Failed to update refund details: " . $e->getMessage());
-        }
+    /**
+     * Close an approved cancellation once its approved refund has been paid, or none is owed.
+     *
+     * @return bool Whether a cancellation was closed
+     */
+    public function completeSettledCancellation(int $bookingId): bool
+    {
+        $stmt = $this->db->getConnection()->prepare(
+            "UPDATE booking_cancellation_requests cr
+             JOIN bookings b ON b.id = cr.booking_id
+             SET cr.status = 'completed',
+                 cr.completed_date = NOW(),
+                 cr.refund_reference = COALESCE(cr.refund_reference, b.refund_id),
+                 cr.refund_date = IF(b.refund_amount > 0, NOW(), cr.refund_date),
+                 cr.refund_status = IF(b.refund_amount > 0, 'processed', 'not_applicable'),
+                 b.status = IF(b.status IN ('pending','confirmed'), 'cancelled', b.status),
+                 b.cancelled_at = COALESCE(b.cancelled_at, NOW()),
+                 b.cancellation_status = 'cancelled',
+                 b.cancellation_date = NOW()
+             WHERE b.id = ? AND cr.status = 'approved'
+               AND (COALESCE(b.refund_amount, 0) >= COALESCE(cr.refund_amount, 0)
+                    OR b.payment_status IN ('pending','failed'))"
+        );
+        $stmt->execute([$bookingId]);
+        return $stmt->rowCount() > 0;
     }
 
     /**

@@ -2,6 +2,14 @@ import { useState } from 'react';
 import { customerApiClient } from '../services/customerApiClient';
 import { API_ENDPOINTS, type Reservation, type Guest } from '../services/apiRoutes';
 
+const describeReservationError = (err: any): string => {
+  const itemError = err?.responseData?.items?.find((item: any) => item?.error)?.error;
+  if (itemError?.type === '/errors/limited-stock') {
+    return `The ticket seller only allows ${itemError.available} of this ticket to be booked at a time, but your cart has ${itemError.quantity}. Please change the quantity in your cart and try again.`;
+  }
+  return itemError?.detail || err?.message || 'We could not reserve these tickets. Please try again.';
+};
+
 interface CreateReservationData {
   items: Array<{
     ticket_id: string;
@@ -35,26 +43,13 @@ export const useReservation = (): UseReservationResult => {
       setLoading(true);
       setError(null);
       
-      console.log('📤 Creating reservation with payload:', JSON.stringify(data, null, 2));
-      
       const response = await customerApiClient.post<Reservation>(API_ENDPOINTS.RESERVATIONS, data);
       const newReservation = response.data;
-      
-      console.log('✅ Reservation created successfully:', newReservation);
-      
       setReservation(newReservation);
       return newReservation;
     } catch (err: any) {
-      const errorMessage = err?.message || 'Failed to create reservation';
+      const errorMessage = describeReservationError(err);
       setError(errorMessage);
-      console.error('❌ Reservation creation failed:', {
-        message: err?.message,
-        status: err?.status,
-        responseData: err?.responseData,
-        fullError: err,
-        stack: err?.stack
-      });
-      console.log('📋 Full error response data:', JSON.stringify(err?.responseData, null, 2));
       return null;
     } finally {
       setLoading(false);
@@ -83,7 +78,6 @@ export const useReservation = (): UseReservationResult => {
     } catch (err: any) {
       const errorMessage = err?.message || 'Failed to add guest data';
       setError(errorMessage);
-      console.error('Guest data addition failed:', err);
       return false;
     } finally {
       setLoading(false);

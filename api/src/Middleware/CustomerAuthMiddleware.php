@@ -34,7 +34,7 @@ class CustomerAuthMiddleware implements MiddlewareInterface
         $authHeader = $request->getHeaderLine('Authorization');
         
         $this->logger->debug('CustomerAuthMiddleware processing request', [
-            'uri' => (string)$request->getUri(),
+            'path' => $request->getUri()->getPath(),
             'method' => $request->getMethod(),
             'has_auth_header' => !empty($authHeader)
         ]);
@@ -46,7 +46,7 @@ class CustomerAuthMiddleware implements MiddlewareInterface
         
         if (empty($authHeader) || !str_starts_with($authHeader, 'Bearer ')) {
             $this->logger->warning('Authorization header missing or invalid', [
-                'uri' => (string)$request->getUri(),
+                'path' => $request->getUri()->getPath(),
                 'auth_header_present' => !empty($authHeader),
                 'auth_header_format' => !empty($authHeader) ? substr($authHeader, 0, 10) . '...' : 'none'
             ]);
@@ -98,16 +98,14 @@ class CustomerAuthMiddleware implements MiddlewareInterface
             $request = $request->withAttribute('customer_full', $customer);
 
             $this->logger->debug('Customer authenticated successfully', [
-                'customer_id' => $customerData['id'],
-                'customer_email' => $customerData['email']
+                'customer_id' => $customerData['id']
             ]);
 
             return $handler->handle($request);
 
         } catch (\Exception $e) {
             $this->logger->error('Customer authentication error', [
-                'error' => $e->getMessage(),
-                'token' => substr($token, 0, 20) . '...'
+                'error' => $e->getMessage()
             ]);
             
             return $this->unauthorizedResponse('Authentication failed');

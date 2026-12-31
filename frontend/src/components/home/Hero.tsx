@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import styles from './Hero.module.css';
 import { MdArrowRight } from 'react-icons/md';
 import { bannersService } from '../../services/bannersService';
@@ -180,6 +181,9 @@ const Hero: React.FC = () => {
                   <span>Explore Events</span>
                   <MdArrowRight />
                 </a>
+                <Link to="/how-we-work" className={`${styles.heroButton} ${styles.heroHowWeWork}`}>
+                  How we work
+                </Link>
               </div>
             </div>
           </div>
@@ -256,6 +260,9 @@ const Hero: React.FC = () => {
                   <MdArrowRight />
                 </a>
               )}
+              <Link to="/how-we-work" className={`${styles.heroButton} ${styles.heroHowWeWork}`}>
+                How we work
+              </Link>
             </div>
           </div>
         </div>

@@ -14,8 +14,8 @@ return [
         'access_expiry' => (int)($_ENV['JWT_ACCESS_EXPIRY'] ?? 3600), // 1 hour
         'refresh_expiry' => (int)($_ENV['JWT_REFRESH_EXPIRY'] ?? 86400), // 24 hours
         'algorithm' => 'HS256',
-        'issuer' => $_ENV['APP_URL'] ?? 'https://api.example.com',
-        'audience' => $_ENV['APP_URL'] ?? 'https://api.example.com',
+        'issuer' => $_ENV['APP_URL'] ?? 'https://api.rondosportstravel.com',
+        'audience' => $_ENV['APP_URL'] ?? 'https://api.rondosportstravel.com',
     ],
     
     'security' => [
@@ -43,7 +43,7 @@ return [
     ],
     
     'cors' => [
-        'allowed_origins' => explode(',', $_ENV['CORS_ALLOWED_ORIGINS'] ?? '*'),
+        'allowed_origins' => explode(',', $_ENV['CORS_ALLOWED_ORIGINS'] ?? 'https://rondosportstravel.com,https://www.rondosportstravel.com,https://admin.rondosportstravel.com'),
         'allowed_methods' => ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
         'allowed_headers' => [
             'Content-Type',

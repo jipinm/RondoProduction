@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import {
   Calendar,
   MapPin,
@@ -28,6 +28,8 @@ import CartPanel from '../components/CartPanel';
 import type { Ticket } from '../services/apiRoutes';
 import styles from './EventTicketsPage.module.css';
 import { useSEO } from '../hooks/useSEO';
+import { nextQuantity } from '../utils/ticketQuantity';
+import { saveCartForReturn, readSavedCart } from '../utils/cartReturn';
 
 // CartItem — hospitality is now informational only (included with ticket)
 export interface CartItem {
@@ -41,8 +43,18 @@ const EventTicketsPage: React.FC = () => {
   const { eventId } = useParams<{ eventId: string }>();
   const navigate = useNavigate();
   const [showAvailableOnly, setShowAvailableOnly] = useState(false);
-  const [isCartOpen, setIsCartOpen] = useState(false);
-  const [cartItems, setCartItems] = useState<CartItem[]>([]);
+  // Set only when arriving through "Update Cart" at checkout; every other visit starts empty.
+  const location = useLocation();
+  const [restoredCart] = useState<CartItem[]>(() => {
+    const saved = location.state?.restoreCart ? readSavedCart<CartItem>() : null;
+    return saved && saved.eventId === eventId ? saved.cartItems : [];
+  });
+  const [isCartOpen, setIsCartOpen] = useState(restoredCart.length > 0);
+  const [cartItems, setCartItems] = useState<CartItem[]>(restoredCart);
+  useEffect(() => {
+    // Drop the one-time flag, so a later refresh does not bring back an outdated cart
+    if (location.state?.restoreCart) navigate(location.pathname, { replace: true, state: null });
+  }, [location, navigate]);
   const [hoveredTicketCategory, setHoveredTicketCategory] = useState<string | null>(null);
 
   // Fixed-position hospitality tooltip state
@@ -164,7 +176,8 @@ const EventTicketsPage: React.FC = () => {
   // Priority: legacy ticket > ticket rule > event rule > team rule > tournament rule > sport rule
   const { 
     effectiveMarkupsByTicket: markupsByTicket,
-    loading: markupLoading
+    ready: markupReady,
+    error: markupError
   } = useEventEffectiveMarkups(
     eventId,
     event?.sport_type,
@@ -260,8 +273,11 @@ const EventTicketsPage: React.FC = () => {
     return event.hometeam_name && event.visiting_name && event.hometeam_name !== event.visiting_name;
   };
 
-  // All three must finish before we show any price — prevents raw supplier price flashing.
-  const priceReady = !ticketsLoading && !currencyLoading && !markupLoading;
+  // No price is shown, and nothing can be added or checked out, until everything that makes
+  // up the price has loaded. Otherwise the raw supplier price could be sold without markup.
+  const currenciesReady = ticketCurrencies.every(code => hasConversionForCurrency(code));
+  const priceReady = !ticketsLoading && !!event && !currencyLoading && markupReady && currenciesReady;
+  const priceFailed = !ticketsLoading && !currencyLoading && (!!markupError || (tickets.length > 0 && !currenciesReady));
 
   // Format price with correct currency and apply hierarchical markup pricing if available.
   // Only called once priceReady === true so exchange rates and markups are guaranteed to be loaded.
@@ -352,16 +368,12 @@ const EventTicketsPage: React.FC = () => {
   const addTicketToCart = (ticket: Ticket, hospitalities: { hospitality_id: number; name: string; description?: string | null }[]) => {
     const existingItem = cartItems.find(item => item.ticket.ticket_id === ticket.ticket_id);
     
+    const quantity = nextQuantity(ticket, existingItem?.quantity ?? 0, 1);
+
     if (existingItem) {
-      // Update quantity if item already exists (merge hospitalities)
-      setCartItems(cartItems.map(item =>
-        item.ticket.ticket_id === ticket.ticket_id
-          ? { ...item, quantity: item.quantity + 1 }
-          : item
-      ));
-    } else {
-      // Add new item to cart with included hospitalities
-      setCartItems([...cartItems, { ticket, quantity: 1, includedHospitalities: hospitalities }]);
+      if (quantity !== null) handleUpdateQuantity(ticket.ticket_id, quantity);
+    } else if (quantity !== null) {
+      setCartItems([...cartItems, { ticket, quantity, includedHospitalities: hospitalities }]);
     }
     
     // Open cart panel
@@ -387,7 +399,7 @@ const EventTicketsPage: React.FC = () => {
 
   // Handle opening checkout flow
   const handleCheckout = () => {
-    if (cartItems.length === 0) {
+    if (cartItems.length === 0 || !priceReady) {
       return; // Don't navigate if cart is empty
     }
 
@@ -452,6 +464,7 @@ const EventTicketsPage: React.FC = () => {
     });
 
     setIsCartOpen(false);
+    if (eventId) saveCartForReturn(eventId, cartItems);
     
     // Navigate directly to login page to start authentication-first checkout flow
     navigate('/checkout/login', {
@@ -667,6 +680,10 @@ const EventTicketsPage: React.FC = () => {
               </div>
             </div>
 
+            {priceFailed && (
+              <p role="alert">We could not load the ticket prices. Please refresh the page.</p>
+            )}
+
             <div className={styles.ticketsList}>
               {filteredTickets.length === 0 ? (
                 <div className={styles.emptyTickets}>
@@ -756,6 +773,7 @@ const EventTicketsPage: React.FC = () => {
                         <button 
                           className={styles.addTicketButton}
                           onClick={() => handleAddTicket(ticket)}
+                          disabled={!priceReady}
                         >
                           Add Ticket
                         </button>
@@ -879,6 +897,7 @@ const EventTicketsPage: React.FC = () => {
           targetCurrencyCode: selectedCurrencyCode
         }}
         markupsByTicket={markupsByTicket}
+        pricesReady={priceReady}
       />
 
       {/* Fixed-position hospitality tooltip rendered via portal */}

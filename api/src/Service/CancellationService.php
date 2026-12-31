@@ -14,6 +14,7 @@ class CancellationService
 {
     private CancellationRequestRepository $cancellationRepository;
     private BookingRepository $bookingRepository;
+    private BookingNotificationService $notifications;
     private LoggerInterface $logger;
 
     // Configurable cancellation policy (days before event)
@@ -28,6 +29,7 @@ class CancellationService
     ) {
         $this->cancellationRepository = $cancellationRepository;
         $this->bookingRepository = $bookingRepository;
+        $this->notifications = new BookingNotificationService($bookingRepository);
         $this->logger = $logger;
     }
 
@@ -93,9 +95,7 @@ class CancellationService
                 'booking_id' => $bookingId
             ]);
 
-            // TODO: Send email notifications
-            // $this->sendCustomerConfirmationEmail($request);
-            // $this->sendAdminNotificationEmail($request);
+            $this->notifications->cancellationRequested($booking, (int)$requestId, $cancellationReason);
 
             return [
                 'success' => true,
@@ -257,6 +257,10 @@ class CancellationService
             if ($refundAmount === null) {
                 $refundAmount = $this->calculateRefundAmount($bookingId);
             }
+            $booking = $this->bookingRepository->getBookingById($bookingId);
+            if (in_array($booking['payment_status'], ['pending', 'failed'], true)) {
+                $refundAmount = 0.0; // Nothing was paid
+            }
 
             // Update cancellation request
             $this->cancellationRepository->update($requestId, [
@@ -278,15 +282,18 @@ class CancellationService
                 'refund_amount' => $refundAmount
             ]);
 
-            // TODO: Send email notification to customer
-            // $this->sendApprovalEmail($request);
+            $this->notifications->cancellationApproved($booking, $requestId, $refundAmount);
+            $closed = $this->bookingRepository->completeSettledCancellation($bookingId);
 
             return [
                 'success' => true,
-                'message' => 'Cancellation request approved successfully',
+                'message' => $closed
+                    ? 'The booking is cancelled. No refund is owed.'
+                    : 'Now refund ' . $booking['currency'] . ' ' . number_format($refundAmount, 2)
+                        . ' with the Refund button on the Bookings page. The refund is not automatic.',
                 'data' => [
                     'request_id' => $requestId,
-                    'status' => 'approved',
+                    'status' => $closed ? 'completed' : 'approved',
                     'refund_amount' => $refundAmount
                 ]
             ];
@@ -344,8 +351,8 @@ class CancellationService
                 'admin_user_id' => $adminUserId
             ]);
 
-            // TODO: Send email notification to customer
-            // $this->sendDeclineEmail($request);
+            $booking = $this->bookingRepository->getBookingById($bookingId);
+            $this->notifications->cancellationDeclined($booking, $requestId, $adminNotes);
 
             return [
                 'success' => true,
@@ -394,16 +401,18 @@ class CancellationService
 
             $bookingId = (int)$request['booking_id'];
 
-            // Update cancellation request
-            $updateData = [
-                'status' => 'completed',
-                'completed_date' => date('Y-m-d H:i:s')
-            ];
+            $booking = $this->bookingRepository->getBookingById($bookingId);
+            if (!$this->bookingRepository->completeSettledCancellation($bookingId)) {
+                throw new ApiException(
+                    'Refund ' . $booking['currency'] . ' ' . number_format((float)$request['refund_amount'], 2)
+                        . ' on the Bookings page first. The cancellation then completes by itself.',
+                    409
+                );
+            }
 
+            $updateData = [];
             if ($refundReference) {
                 $updateData['refund_reference'] = $refundReference;
-                $updateData['refund_status'] = 'processed';
-                $updateData['refund_date'] = date('Y-m-d H:i:s');
             }
 
             if ($adminNotes) {
@@ -412,11 +421,9 @@ class CancellationService
                     : $adminNotes;
             }
 
-            $this->cancellationRepository->update($requestId, $updateData);
-
-            // Update booking status to cancelled
-            $this->bookingRepository->updateCancellationStatus($bookingId, 'cancelled', date('Y-m-d H:i:s'));
-            $this->bookingRepository->update($bookingId, ['status' => 'cancelled']);
+            if ($updateData) {
+                $this->cancellationRepository->update($requestId, $updateData);
+            }
 
             $this->logger->info('Cancellation completed', [
                 'request_id' => $requestId,
@@ -425,8 +432,7 @@ class CancellationService
                 'refund_reference' => $refundReference
             ]);
 
-            // TODO: Send email notification to customer
-            // $this->sendCompletionEmail($request);
+            $this->notifications->cancellationCompleted($booking, $requestId);
 
             return [
                 'success' => true,

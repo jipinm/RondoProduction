@@ -303,8 +303,7 @@ class AuthService {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-          'X-Api-Key': 'e417f1be53494f5f9fbc5b350b1a5850'
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({
           currentPassword,

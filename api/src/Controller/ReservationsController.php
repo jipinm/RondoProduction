@@ -75,8 +75,7 @@ class ReservationsController
             $body = $request->getBody()->getContents();
             
             $this->logger->info('Creating new reservation', [
-                'body_size' => strlen($body),
-                'body_preview' => substr($body, 0, 500)
+                'body_size' => strlen($body)
             ]);
 
             $url = $this->apiBaseUrl . '/v1/reservations';
@@ -93,7 +92,7 @@ class ReservationsController
             // Log the response with status and body preview
             $this->logger->info('XS2Event reservation response received', [
                 'status_code' => $statusCode,
-                'response_preview' => substr($responseBody, 0, 500)
+                'response_body_present' => $responseBody !== ''
             ]);
 
             $response->getBody()->write($responseBody);
@@ -109,11 +108,13 @@ class ReservationsController
             $this->logger->error('Failed to create reservation', [
                 'status_code' => $statusCode,
                 'error_message' => $e->getMessage(),
-                'error_body' => $errorBody
+                'error_body_present' => $errorBody !== ''
             ]);
             
-            // Forward the actual error response from XS2Event
-            $response->getBody()->write($errorBody);
+            $response->getBody()->write(json_encode([
+                'success' => false,
+                'error' => 'Reservation could not be created'
+            ]));
             return $response
                 ->withHeader('Content-Type', 'application/json')
                 ->withStatus($statusCode);
@@ -368,7 +369,13 @@ class ReservationsController
                 'reservation_id' => $reservationId ?? 'unknown',
                 'error' => $e->getMessage()
             ]);
-            throw new ApiException('Failed to add reservation guests: ' . $e->getMessage(), 500);
+            $response->getBody()->write(json_encode([
+                'success' => false,
+                'error' => 'Guest data could not be submitted'
+            ]));
+            return $response
+                ->withHeader('Content-Type', 'application/json')
+                ->withStatus(502);
         }
     }
 
@@ -411,7 +418,13 @@ class ReservationsController
                 'reservation_id' => $reservationId ?? 'unknown',
                 'error' => $e->getMessage()
             ]);
-            throw new ApiException('Failed to add reservation guests: ' . $e->getMessage(), 500);
+            $response->getBody()->write(json_encode([
+                'success' => false,
+                'error' => 'Guest data could not be submitted'
+            ]));
+            return $response
+                ->withHeader('Content-Type', 'application/json')
+                ->withStatus(502);
         }
     }
 

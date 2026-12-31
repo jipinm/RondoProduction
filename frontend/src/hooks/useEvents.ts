@@ -59,7 +59,7 @@ export const useEvents = (params?: EventsParams) => {
     console.log('🌐 useEvents API Request:', {
       endpoint: API_ENDPOINTS.EVENTS,
       params: apiParams,
-      fullUrl: `${import.meta.env.VITE_XS2EVENT_BASE_URL || 'https://api.rondosportstickets.com'}${API_ENDPOINTS.EVENTS}?${new URLSearchParams(Object.entries(apiParams).filter(([_, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString()}`
+      fullUrl: `${import.meta.env.VITE_XS2EVENT_BASE_URL || 'https://api.rondosportstravel.com'}${API_ENDPOINTS.EVENTS}?${new URLSearchParams(Object.entries(apiParams).filter(([_, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString()}`
     });
 
     apiClient.get<EventsResponse>(API_ENDPOINTS.EVENTS, apiParams)

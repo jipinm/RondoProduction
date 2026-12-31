@@ -125,8 +125,7 @@ class XS2EventBookingBridge
         } catch (ApiException $e) {
             $this->logger->error('XS2Event booking process failed', [
                 'booking_id' => $localBookingId,
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString()
+                'error' => $e->getMessage()
             ]);
 
             // Store error in database
@@ -136,8 +135,7 @@ class XS2EventBookingBridge
         } catch (\Exception $e) {
             $this->logger->error('Unexpected error in XS2Event booking process', [
                 'booking_id' => $localBookingId,
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString()
+                'error' => $e->getMessage()
             ]);
 
             $this->bookingRepository->updateXS2EventError($localBookingId, $e->getMessage());
@@ -158,7 +156,10 @@ class XS2EventBookingBridge
             $reservationPayload = $this->buildReservationPayload($bookingData);
 
             $this->logger->debug('Creating XS2Event reservation', [
-                'payload' => $reservationPayload
+                'reservation_payload_metadata' => [
+                    'ticket_count' => count($reservationPayload['tickets'] ?? []),
+                    'currency' => $reservationPayload['currency'] ?? null
+                ]
             ]);
 
             $response = $this->httpClient->post(
@@ -184,7 +185,7 @@ class XS2EventBookingBridge
             
             $this->logger->error('Failed to create XS2Event reservation', [
                 'error' => $e->getMessage(),
-                'response_body' => $errorBody
+                'response_body_present' => $errorBody !== ''
             ]);
 
             throw new ApiException('XS2Event reservation creation failed: ' . $e->getMessage(), 500);
@@ -205,7 +206,7 @@ class XS2EventBookingBridge
 
             $this->logger->debug('Submitting guest data to XS2Event', [
                 'reservation_id' => $reservationId,
-                'payload' => $guestPayload
+                'guest_field_count' => count($guestPayload)
             ]);
 
             $response = $this->httpClient->post(
@@ -231,11 +232,88 @@ class XS2EventBookingBridge
             $this->logger->error('Failed to submit guest data', [
                 'reservation_id' => $reservationId,
                 'error' => $e->getMessage(),
-                'response_body' => $errorBody
+                'response_body_present' => $errorBody !== ''
             ]);
 
             throw new ApiException('Guest data submission failed: ' . $e->getMessage(), 500);
         }
+    }
+
+    public function reconcileReservation(string $reservationId): array
+    {
+        $result = [
+            'booking_found' => false,
+            'booking_id' => null,
+            'booking_code' => null,
+            'unknown' => false,
+            'http_status' => null,
+        ];
+        try {
+            $response = $this->httpClient->get(
+                $this->xs2eventBaseUrl . '/v1/bookings?' . http_build_query(['reservation_id' => $reservationId]),
+                ['headers' => $this->getXS2EventHeaders(), 'timeout' => 15]
+            );
+            $result['http_status'] = $response->getStatusCode();
+            $rawBody = $response->getBody()->getContents();
+            $body = json_decode($rawBody, true);
+            if (!is_array($body)) {
+                $result['unknown'] = true;
+                return $result;
+            }
+            $items = is_array($body) ? ($body['bookings'] ?? $body['data'] ?? []) : [];
+            if (!is_array($items) || (!isset($body['bookings']) && !isset($body['data']) && is_array($body) && isset($body['booking_id']))) {
+                $items = isset($body['booking_id']) ? [$body] : [];
+            }
+            foreach ($items as $item) {
+                if (($item['reservation_id'] ?? $reservationId) === $reservationId && !empty($item['booking_id'])) {
+                    $result['booking_found'] = true;
+                    $result['booking_id'] = (string)$item['booking_id'];
+                    $result['booking_code'] = $item['booking_code'] ?? null;
+                    return $result;
+                }
+            }
+            if ($result['http_status'] >= 400) {
+                $result['unknown'] = true;
+            }
+        } catch (RequestException $e) {
+            $result['unknown'] = true;
+            $result['http_status'] = $e->hasResponse() ? $e->getResponse()->getStatusCode() : null;
+        } catch (\Throwable $e) {
+            $result['unknown'] = true;
+        }
+
+        if (!$result['booking_found'] && !$result['unknown']) {
+            try {
+                $response = $this->httpClient->get(
+                    $this->xs2eventBaseUrl . '/v1/bookingorders/list?' . http_build_query([
+                        'reservation_id' => $reservationId,
+                    ]),
+                    ['headers' => $this->getXS2EventHeaders(), 'timeout' => 15]
+                );
+                if ($response->getStatusCode() >= 400) {
+                    $result['unknown'] = true;
+                    $result['http_status'] = $response->getStatusCode();
+                    return $result;
+                }
+                $body = json_decode($response->getBody()->getContents(), true);
+                if (!is_array($body)) {
+                    $result['unknown'] = true;
+                    return $result;
+                }
+                $orders = $body['bookingorders'] ?? $body['data'] ?? [];
+                foreach ($orders as $order) {
+                    if (!empty($order['booking_id'])) {
+                        $result['booking_found'] = true;
+                        $result['booking_id'] = (string)$order['booking_id'];
+                        $result['booking_code'] = $order['booking_code'] ?? null;
+                        return $result;
+                    }
+                }
+            } catch (\Throwable $e) {
+                $result['unknown'] = true;
+            }
+        }
+        return $result;
     }
 
     /**
@@ -252,7 +330,11 @@ class XS2EventBookingBridge
 
             $this->logger->info('Creating XS2Event booking', [
                 'reservation_id' => $reservationId,
-                'payload' => $bookingPayload
+                'booking_payload_metadata' => [
+                    'reservation_id' => $reservationId,
+                    'ticket_count' => count($bookingPayload['tickets'] ?? []),
+                    'currency' => $bookingPayload['currency'] ?? null
+                ]
             ]);
 
             $response = $this->httpClient->post(
@@ -267,13 +349,44 @@ class XS2EventBookingBridge
             $statusCode = $response->getStatusCode();
             $responseBody = $response->getBody()->getContents();
             $responseData = json_decode($responseBody, true);
+            if (!is_array($responseData) && $statusCode >= 200 && $statusCode < 300) {
+                return [
+                    '_http_status' => $statusCode,
+                    '_classification' => 'unknown',
+                    '_retryable' => false,
+                    '_retry_after' => null,
+                ];
+            }
+            if (!is_array($responseData)) {
+                $responseData = [];
+            }
+            $classification = 'unknown';
+            $retryable = false;
+            if ($statusCode >= 200 && $statusCode < 300) {
+                $classification = !empty($responseData['booking_id']) ? 'success' : 'unknown';
+            } elseif ($statusCode === 429) {
+                $classification = 'definitive_failure';
+                $retryable = true;
+            } elseif ($statusCode >= 400 && $statusCode < 500) {
+                $classification = 'definitive_failure';
+                $retryable = false;
+            } elseif ($statusCode >= 500) {
+                $classification = 'unknown';
+                $retryable = true;
+            }
+            $retryAfter = $response->hasHeader('Retry-After')
+                ? (int)$response->getHeaderLine('Retry-After')
+                : null;
+            $responseData['_http_status'] = $statusCode;
+            $responseData['_classification'] = $classification;
+            $responseData['_retryable'] = $retryable;
+            $responseData['_retry_after'] = $retryAfter;
 
             $this->logger->info('XS2Event booking API response', [
                 'status_code' => $statusCode,
                 'booking_id' => $responseData['booking_id'] ?? 'NOT_FOUND',
                 'booking_code' => $responseData['booking_code'] ?? 'NOT_FOUND',
-                'reservation_id' => $reservationId,
-                'full_response' => $responseData
+                'reservation_id' => $reservationId
             ]);
 
             return $responseData;
@@ -286,8 +399,7 @@ class XS2EventBookingBridge
                 'reservation_id' => $reservationId,
                 'status_code' => $statusCode,
                 'error_message' => $e->getMessage(),
-                'error_response' => $errorBody,
-                'request_payload' => $bookingPayload ?? 'Not available'
+                'error_response_present' => $errorBody !== ''
             ]);
 
             throw new ApiException('XS2Event booking creation failed: ' . $e->getMessage(), 500);
@@ -328,10 +440,15 @@ class XS2EventBookingBridge
                 $bookingCode
             );
 
-            // Store full response for debugging
+            $safeResponse = [
+                'booking_id' => $apiBookingId,
+                'booking_code' => $bookingCode,
+                'financial_status' => $financialStatus,
+                'logistic_status' => $logisticStatus
+            ];
             $this->bookingRepository->updateXS2EventResponseData(
                 $localBookingId,
-                json_encode($xs2eventData)
+                json_encode($safeResponse)
             );
 
             // Mark as synced

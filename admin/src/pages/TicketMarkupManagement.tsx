@@ -7,6 +7,7 @@ import ToastContainer from '../components/ToastContainer';
 import { ticketMarkupService, type TicketMarkup, type MarkupType } from '../services/ticketMarkupService';
 import HierarchicalMarkupManager from '../components/HierarchicalMarkupManager';
 import { displaySettingsService } from '../services/displaySettingsService';
+import { apiClient } from '../services/api-client';
 import styles from './TicketMarkupManagement.module.css';
 
 // Helper to get current season (e.g., "25/26")
@@ -157,22 +158,13 @@ const TicketMarkupManagement: React.FC = () => {
   const fetchTournaments = useCallback(async () => {
     setLoading(true);
     try {
-      const baseUrl = import.meta.env.VITE_XS2EVENT_BASE_URL || 'https://testapi.xs2event.com';
-      const apiKey = import.meta.env.VITE_XS2EVENT_API_KEY;
       const season = getEffectiveSeason();
-
-      const response = await fetch(`${baseUrl}/v1/tournaments?sport_type=soccer&season=${encodeURIComponent(season)}&page_size=100`, {
-        headers: {
-          'Accept': 'application/json',
-          'X-Api-Key': apiKey,
-        },
+      const params = new URLSearchParams({
+        sport_type: 'soccer',
+        season,
+        page_size: '100',
       });
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch tournaments');
-      }
-
-      const data = await response.json();
+      const data = await apiClient.get<{ tournaments?: Tournament[] }>(`/v1/tournaments?${params}`);
       setTournaments(data.tournaments || []);
     } catch (err: any) {
       console.error('Error fetching tournaments:', err);
@@ -187,22 +179,14 @@ const TicketMarkupManagement: React.FC = () => {
   const fetchTeams = useCallback(async (tournamentId: string) => {
     setLoading(true);
     try {
-      const baseUrl = import.meta.env.VITE_XS2EVENT_BASE_URL || 'https://testapi.xs2event.com';
-      const apiKey = import.meta.env.VITE_XS2EVENT_API_KEY;
       const season = getEffectiveSeason();
-
-      const response = await fetch(`${baseUrl}/v1/teams?sport_type=soccer&tournament_id=${tournamentId}&season=${encodeURIComponent(season)}&page_size=100`, {
-        headers: {
-          'Accept': 'application/json',
-          'X-Api-Key': apiKey,
-        },
+      const params = new URLSearchParams({
+        sport_type: 'soccer',
+        tournament_id: tournamentId,
+        season,
+        page_size: '100',
       });
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch teams');
-      }
-
-      const data = await response.json();
+      const data = await apiClient.get<{ teams?: Team[] }>(`/v1/teams?${params}`);
       setTeams(data.teams || []);
     } catch (err: any) {
       console.error('Error fetching teams:', err);
@@ -217,21 +201,14 @@ const TicketMarkupManagement: React.FC = () => {
   const fetchEvents = useCallback(async (tournamentId: string, teamId: string) => {
     setLoading(true);
     try {
-      const baseUrl = import.meta.env.VITE_XS2EVENT_BASE_URL || 'https://testapi.xs2event.com';
-      const apiKey = import.meta.env.VITE_XS2EVENT_API_KEY;
-
-      const response = await fetch(`${baseUrl}/v1/events?tournament_id=${tournamentId}&team_id=${teamId}&page_size=100`, {
-        headers: {
-          'Accept': 'application/json',
-          'X-Api-Key': apiKey,
-        },
+      const params = new URLSearchParams({
+        tournament_id: tournamentId,
+        team_id: teamId,
+        page_size: '100',
       });
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch events');
-      }
-
-      const data = await response.json();
+      const data = await apiClient.get<{ events?: XS2Event[]; data?: { events?: XS2Event[] } }>(
+        `/v1/events?${params}`
+      );
       console.log('Events API Response:', data);
       setEvents(data.events || data.data?.events || []);
     } catch (err: any) {
@@ -247,23 +224,10 @@ const TicketMarkupManagement: React.FC = () => {
     console.log('fetchTickets called for eventId:', eventId);
     setLoading(true);
     try {
-      const baseUrl = import.meta.env.VITE_XS2EVENT_BASE_URL || 'https://testapi.xs2event.com';
-      const apiKey = import.meta.env.VITE_XS2EVENT_API_KEY;
-      const url = `${baseUrl}/v1/tickets?event_id=${eventId}`;
-      console.log('Fetching tickets from:', url);
-
-      const response = await fetch(url, {
-        headers: {
-          'Accept': 'application/json',
-          'X-Api-Key': apiKey,
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error(`Failed to fetch tickets: ${response.status} ${response.statusText}`);
-      }
-
-      const data = await response.json();
+      const params = new URLSearchParams({ event_id: eventId });
+      const data = await apiClient.get<{ tickets?: XS2Ticket[]; data?: { tickets?: XS2Ticket[] } }>(
+        `/v1/tickets?${params}`
+      );
       console.log('Tickets API Response:', data);
       const ticketsArray = data.tickets || data.data?.tickets || [];
       console.log('Tickets found:', ticketsArray.length);

@@ -16,6 +16,10 @@ import {
 } from '../utils/validation';
 import type { Ticket } from '../services/apiRoutes';
 import styles from './CheckoutPage.module.css';
+import { roundToCurrency } from '../utils/money';
+import { getOrderKey } from '../utils/orderKey';
+import { getHoldDeadline, isHoldTooClose, HOLD_EXPIRING_MESSAGE } from '../utils/holdDeadline';
+import { readSavedCart } from '../utils/cartReturn';
 
 // Included hospitality info (read-only, no pricing)
 interface IncludedHospitality {
@@ -63,6 +67,10 @@ const CheckoutGuestDetailsPage: React.FC = () => {
 
   const { customer, isAuthenticated, getProfile } = useAuth();
   const { createReservation, addGuestData, loading: reservationLoading, error: reservationError } = useReservation();
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const isBusy = submitting || reservationLoading;
+  const [returnEventId] = useState(() => readSavedCart()?.eventId);
 
   // Redirect if not authenticated
   useEffect(() => {
@@ -180,7 +188,7 @@ const CheckoutGuestDetailsPage: React.FC = () => {
     return total + (itemPrice * item.quantity);
   }, 0);
 
-  const orderTotal = subtotal;
+  const orderTotal = roundToCurrency(subtotal, checkoutCurrency);
 
   const formatPrice = (amount: number) => {
     return `${checkoutCurrency} ${amount.toFixed(2)}`;
@@ -252,20 +260,63 @@ const CheckoutGuestDetailsPage: React.FC = () => {
   };
 
   const handleContinueToPayment = async () => {
-    if (!validateCurrentStep()) {
-      return;
-    }
-
-    if (!state?.cartItems || !customer) {
-      console.error('Missing required data for reservation creation');
-      return;
-    }
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setReservationStep('Creating your reservation...');
+    setValidationErrors(prev => prev.filter(e => e.field !== 'checkout'));
+    let proceeding = false;
 
     try {
+      if (!validateCurrentStep()) {
+        return;
+      }
+
+      if (!state?.cartItems || !customer) {
+        console.error('Missing required data for reservation creation');
+        return;
+      }
       // Get lead guest information
       const leadGuest = guests[0];
       if (!leadGuest) {
         console.error('No lead guest found');
+        return;
+      }
+
+      const orderKey = getOrderKey(cartItems, checkoutCurrency, orderTotal);
+      const pendingResponse = await fetch(`${import.meta.env.VITE_CUSTOMER_API_BASE_URL}/api/v1/local-bookings/pending`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('customer_access_token') || ''}`
+        },
+        body: JSON.stringify({
+          order_key: orderKey,
+          customer_email: customer.email,
+          customer_first_name: customer.first_name || leadGuest.first_name,
+          customer_last_name: customer.last_name || leadGuest.last_name,
+          event_name: eventData.event_name,
+          event_id: state.eventData.event_name,
+          event_date: eventData.date_start,
+          venue_name: eventData.venue_name,
+          sport_type: 'Football',
+          tournament_name: eventData.tournament_name,
+          total_amount: orderTotal,
+          currency: checkoutCurrency,
+          ticket_count: cartItems.reduce((sum, item) => sum + item.quantity, 0),
+          ticket_info: cartItems.map((item) => ({
+            ticket_id: item.ticket.ticket_id,
+            quantity: item.quantity,
+            net_rate: item.ticket.net_rate,
+            currency_code: item.ticket.currency_code || checkoutCurrency
+          })),
+          category_name: cartItems[0]?.ticket.ticket_title || 'General'
+        })
+      });
+      if (!pendingResponse.ok) {
+        setReservationStep('');
+        const failure = await pendingResponse.json().catch(() => null);
+        setValidationErrors([{ field: 'checkout', message: failure?.error || 'Could not establish a secure pending order' }]);
         return;
       }
 
@@ -282,11 +333,19 @@ const CheckoutGuestDetailsPage: React.FC = () => {
         }))
       };
 
+      const holdRequestedAt = Date.now();
       const reservation = await createReservation(reservationData);
 
       if (!reservation) {
         console.error('Failed to create reservation');
         setReservationStep('');
+        return;
+      }
+
+      const holdDeadline = getHoldDeadline(reservation, holdRequestedAt);
+      if (isHoldTooClose(holdDeadline)) {
+        setReservationStep('');
+        setValidationErrors([{ field: 'checkout', message: HOLD_EXPIRING_MESSAGE }]);
         return;
       }
 
@@ -319,6 +378,37 @@ const CheckoutGuestDetailsPage: React.FC = () => {
         return;
       }
 
+      const attachResponse = await fetch(`${import.meta.env.VITE_CUSTOMER_API_BASE_URL}/api/v1/local-bookings/pending`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('customer_access_token') || ''}`
+        },
+        body: JSON.stringify({
+          order_key: orderKey,
+          customer_email: customer.email,
+          event_name: eventData.event_name,
+          event_date: eventData.date_start,
+          total_amount: orderTotal,
+          currency: checkoutCurrency,
+          ticket_count: cartItems.reduce((sum, item) => sum + item.quantity, 0),
+          reservation_id: reservation.reservation_id,
+          reservation_valid_until: reservation.valid_until,
+          reservation_response: {
+            reservation_id: reservation.reservation_id,
+            valid_until: reservation.valid_until,
+            status: reservation.status
+          }
+        })
+      });
+
+      if (!attachResponse.ok) {
+        const failure = await attachResponse.json().catch(() => null);
+        setReservationStep('');
+        setValidationErrors([{ field: 'checkout', message: failure?.error || 'Could not save your reservation. Please try again.' }]);
+        return;
+      }
+
       setReservationStep('Preparing payment...');
 
 
@@ -327,18 +417,26 @@ const CheckoutGuestDetailsPage: React.FC = () => {
         ...state,
         guests: guests,
         reservation: reservation,
+        holdDeadline,
         userInfo: customer
       };
       sessionStorage.setItem('checkoutState', JSON.stringify(stateToSave));
 
       // Navigate to payment page with reservation included
 
+      proceeding = true;
       navigate('/checkout/payment', {
         state: stateToSave
       });
     } catch (error) {
       console.error('Error creating reservation:', error);
-      setReservationStep('');
+      setValidationErrors([{ field: 'checkout', message: 'Something went wrong while preparing your booking. Please try again.' }]);
+    } finally {
+      if (!proceeding) {
+        submittingRef.current = false;
+        setSubmitting(false);
+        setReservationStep('');
+      }
     }
   };
 
@@ -685,27 +783,55 @@ const CheckoutGuestDetailsPage: React.FC = () => {
 
               {reservationError && (
                 <div className={styles.errorMessage}>
-                  Error creating reservation: {reservationError}
+                  {reservationError}
+                  {returnEventId && (
+                    <div>
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        onClick={() => navigate(`/events/${returnEventId}/tickets`, { state: { restoreCart: true } })}
+                        disabled={isBusy}
+                      >
+                        Update Cart
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
+
+              {validationErrors.filter(e => e.field === 'checkout').map(e => (
+                <div key={e.message} className={styles.errorMessage}>
+                  {e.message}
+                  {e.message === HOLD_EXPIRING_MESSAGE && returnEventId && (
+                    <button
+                      type="button"
+                      className={styles.secondaryButton}
+                      onClick={() => navigate(`/events/${returnEventId}/tickets`, { state: { restoreCart: true } })}
+                      disabled={isBusy}
+                    >
+                      Update Cart
+                    </button>
+                  )}
+                </div>
+              ))}
 
               <div className={styles.stepActions}>
                 <button
                   className={styles.secondaryButton}
                   onClick={() => navigate('/checkout/login', { state })}
-                  disabled={reservationLoading}
+                  disabled={isBusy}
                 >
                   Back to Sign In
                 </button>
                 <button
-                  className={`${styles.primaryButton} ${reservationLoading ? styles.primaryButtonLoading : ''}`}
+                  className={`${styles.primaryButton} ${isBusy ? styles.primaryButtonLoading : ''}`}
                   onClick={handleContinueToPayment}
-                  disabled={reservationLoading}
+                  disabled={isBusy}
                 >
-                  {reservationLoading ? (
+                  {isBusy ? (
                     <>
                       <span className={styles.buttonSpinner}></span>
-                      <span>{reservationStep || 'Processing...'}</span>
+                      <span>{reservationStep || 'Creating your reservation...'}</span>
                     </>
                   ) : (
                     'Continue to Payment'

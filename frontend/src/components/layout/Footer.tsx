@@ -91,6 +91,7 @@ const Footer: React.FC = () => {
                 <Link to="/privacy-policy" className={styles.footerLink}>Privacy Policy</Link>
                 <Link to="/terms-conditions" className={styles.footerLink}>Terms &amp; Conditions</Link>
                 <Link to="/blog" className={styles.footerLink}>Blog</Link>
+                <Link to="/how-we-work" className={styles.footerLink}>How We Work</Link>
               </div>
             </div>
           </div>

@@ -493,3 +493,8 @@
     min-width: auto;
   }
 }
+
+.checkoutButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

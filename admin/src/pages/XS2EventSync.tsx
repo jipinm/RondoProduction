@@ -60,6 +60,13 @@ const XS2EventSync: React.FC = () => {
       alert('Please select at least one booking to sync');
       return;
     }
+    const reason = window.prompt(
+      'Enter the reconciliation/recovery reason for this guarded manual action:',
+      'Paid booking supplier reconciliation'
+    )?.trim();
+    if (!reason) {
+      return;
+    }
 
     if (!confirm(`Are you sure you want to sync ${selectedBookings.size} booking(s) with XS2Event?`)) {
       return;
@@ -71,7 +78,7 @@ const XS2EventSync: React.FC = () => {
 
     for (const bookingId of Array.from(selectedBookings)) {
       try {
-        const result = await bookingService.syncWithXS2Event(bookingId);
+        const result = await bookingService.syncWithXS2Event(bookingId, reason);
         results.push({
           bookingId,
           success: result.success,

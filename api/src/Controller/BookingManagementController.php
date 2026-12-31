@@ -12,6 +12,7 @@ use XS2EventProxy\Service\ActivityLoggerService;
 use XS2EventProxy\Service\StripeRefundService;
 use XS2EventProxy\Service\XS2EventBookingBridge;
 use XS2EventProxy\Service\RefundLogService;
+use XS2EventProxy\Service\RefundRecorder;
 use XS2EventProxy\Exception\BookingException;
 use Psr\Log\LoggerInterface;
 use Slim\Psr7\Response;
@@ -132,6 +133,7 @@ class BookingManagementController
             // Fetch hospitalities for this booking
             $hospitalities = $this->bookingRepository->getBookingHospitalities($bookingId);
             $booking['hospitalities'] = $hospitalities;
+            $booking['audit'] = $this->bookingRepository->getBookingAudit($bookingId);
 
             // Sanitize booking data
             $booking = $this->validator->sanitizeBookingData($booking);
@@ -377,79 +379,77 @@ class BookingManagementController
     {
         try {
             $bookingId = (int)$args['id'];
-
-            // Get booking to verify it exists and is eligible for sync
             $booking = $this->bookingRepository->getBookingById($bookingId);
-            
             if (!$booking) {
                 return $this->errorResponse($response, 'Booking not found', null, 404);
             }
-
-            // Check if already synced
             if (!empty($booking['api_booking_id'])) {
-                $response->getBody()->write(json_encode([
+                return $this->jsonResponse($response, [
                     'success' => true,
-                    'message' => 'Booking already synced with XS2Event',
-                    'data' => [
-                        'api_booking_id' => $booking['api_booking_id'],
-                        'xs2event_booking_status' => $booking['xs2event_booking_status'] ?? null
-                    ]
-                ]));
-                return $response
-                    ->withHeader('Content-Type', 'application/json')
-                    ->withStatus(200);
+                    'message' => 'Booking already reconciled',
+                    'data' => ['api_booking_id' => $booking['api_booking_id']]
+                ]);
             }
-
-            // Check if booking is confirmed (ready for sync)
-            if ($booking['status'] !== 'confirmed') {
-                return $this->errorResponse($response, 'Only confirmed bookings can be synced with XS2Event');
+            $reservationId = $booking['api_reservation_id'] ?? null;
+            if (empty($reservationId)) {
+                return $this->errorResponse($response, 'Reservation ID is unavailable; supplier reconciliation is required', null, 409);
             }
-
-            // Trigger XS2Event sync
-            $this->logger->info('Manual XS2Event sync triggered', [
-                'booking_id' => $bookingId,
-                'admin_user' => $request->getAttribute('user_id')
+            $body = $request->getParsedBody();
+            $reason = trim((string)($body['reason'] ?? ''));
+            if ($reason === '') {
+                return $this->errorResponse($response, 'A reconciliation reason is required', null, 400);
+            }
+            $reconcile = $this->xs2eventBridge->reconcileReservation((string)$reservationId);
+            if ($reconcile['booking_found']) {
+                $this->bookingRepository->updateApiBookingId($bookingId, (string)$reconcile['booking_id']);
+                $this->bookingRepository->update((int)$bookingId, [
+                    'supplier_booking_status' => 'accepted',
+                    'manual_review_reason' => null
+                ]);
+                (new \XS2EventProxy\Service\BookingNotificationService($this->bookingRepository))->confirmIfReady($bookingId);
+                return $this->jsonResponse($response, [
+                    'success' => true,
+                    'message' => 'Existing supplier booking reconciled; no duplicate POST made',
+                    'data' => ['api_booking_id' => $reconcile['booking_id']]
+                ]);
+            }
+            if ($reconcile['unknown']) {
+                $this->bookingRepository->update((int)$bookingId, [
+                    'supplier_booking_status' => 'manual_review',
+                    'manual_review_reason' => 'Ambiguous reconciliation: ' . $reason
+                ]);
+                return $this->errorResponse($response, 'Supplier outcome remains unknown; retry prevented', null, 409);
+            }
+            $deadline = $booking['reservation_valid_until'] ?? null;
+            $deadlineTs = \XS2EventProxy\Service\ReservationDeadline::timestamp($deadline);
+            if ($deadlineTs === false || $deadlineTs - 120 <= time()) {
+                return $this->errorResponse($response, 'Reservation expired or within the safety cutoff', null, 409);
+            }
+            $attemptCount = (int)($booking['xs2event_sync_attempts'] ?? 0);
+            if ($attemptCount >= 4) {
+                return $this->errorResponse($response, 'Maximum four supplier attempts exhausted', null, 409);
+            }
+            $created = $this->xs2eventBridge->createXS2EventBooking((string)$reservationId, $booking);
+            if (empty($created['booking_id'])) {
+                $this->bookingRepository->updateXS2EventSyncAttempt($bookingId, $attemptCount + 1);
+                $this->bookingRepository->update((int)$bookingId, [
+                    'supplier_booking_status' => 'outcome_unknown',
+                    'manual_review_reason' => 'Manual reconciliation found absence but supplier create returned unknown outcome'
+                ]);
+                return $this->errorResponse($response, 'Supplier outcome unknown; reconcile again before retry', null, 502);
+            }
+            $this->xs2eventBridge->updateLocalBookingWithXS2EventData($bookingId, $created);
+            $this->bookingRepository->updateXS2EventSyncAttempt($bookingId, $attemptCount + 1);
+            $this->bookingRepository->update((int)$bookingId, [
+                'supplier_booking_status' => 'accepted',
+                'manual_review_reason' => null
             ]);
-
-            // Process the booking with XS2Event
-            $syncResult = $this->xs2eventBridge->processBookingAfterPayment($bookingId);
-
-            if ($syncResult['success']) {
-                $this->logger->info('XS2Event sync completed successfully', [
-                    'booking_id' => $bookingId,
-                    'api_booking_id' => $syncResult['api_booking_id'] ?? null
-                ]);
-
-                $responseData = [
-                    'success' => true,
-                    'message' => 'Booking synced successfully with XS2Event!',
-                    'data' => [
-                        'booking_id' => $bookingId,
-                        'api_booking_id' => $syncResult['api_booking_id'] ?? null,
-                        'xs2event_booking_status' => $syncResult['xs2event_booking_status'] ?? null,
-                        'status' => 'completed'
-                    ]
-                ];
-            } else {
-                $this->logger->warning('XS2Event sync failed', [
-                    'booking_id' => $bookingId,
-                    'error' => $syncResult['error'] ?? 'Unknown error'
-                ]);
-
-                $responseData = [
-                    'success' => false,
-                    'message' => $syncResult['error'] ?? 'Failed to sync with XS2Event. Please try again.',
-                    'data' => [
-                        'booking_id' => $bookingId,
-                        'status' => 'failed'
-                    ]
-                ];
-            }
-
-            $response->getBody()->write(json_encode($responseData));
-            return $response
-                ->withHeader('Content-Type', 'application/json')
-                ->withStatus(200);
+            (new \XS2EventProxy\Service\BookingNotificationService($this->bookingRepository))->confirmIfReady($bookingId);
+            return $this->jsonResponse($response, [
+                'success' => true,
+                'message' => 'Supplier booking created after reconciliation',
+                'data' => ['api_booking_id' => $created['booking_id']]
+            ]);
 
         } catch (\Exception $e) {
             $this->logger->error('XS2Event sync failed', [
@@ -518,6 +518,102 @@ class BookingManagementController
         }
     }
 
+    public function reconcileBooking(Request $request, Response $response, array $args): ResponseInterface
+    {
+        $bookingId = (int)$args['id'];
+        $booking = $this->bookingRepository->getBookingById($bookingId);
+        if (!$booking) {
+            return $this->errorResponse($response, 'Booking not found', null, 404);
+        }
+        $reservationId = $booking['api_reservation_id'] ?? null;
+        if (empty($reservationId)) {
+            return $this->errorResponse($response, 'Reservation ID unavailable', null, 409);
+        }
+        $body = $request->getParsedBody();
+        $reason = trim((string)($body['reason'] ?? ''));
+        if ($reason === '') {
+            return $this->errorResponse($response, 'A reconciliation reason is required', null, 400);
+        }
+        $result = $this->xs2eventBridge->reconcileReservation((string)$reservationId);
+        if ($result['booking_found']) {
+            $this->bookingRepository->updateApiBookingId($bookingId, (string)$result['booking_id']);
+            $this->bookingRepository->update($bookingId, [
+                'supplier_booking_status' => 'accepted',
+                'manual_review_reason' => null
+            ]);
+            $this->bookingRepository->recordStatusHistory(
+                $bookingId,
+                'supplier_booking',
+                (string)($booking['supplier_booking_status'] ?? 'not_started'),
+                'accepted',
+                'admin',
+                'Admin reconciliation found existing supplier booking',
+                null
+            );
+            (new \XS2EventProxy\Service\BookingNotificationService($this->bookingRepository))->confirmIfReady($bookingId);
+            return $this->jsonResponse($response, [
+                'success' => true,
+                'data' => [
+                    'booking_found' => true,
+                    'booking_id' => $result['booking_id'],
+                    'manual_retry_allowed' => false
+                ]
+            ]);
+        }
+        if ($result['unknown']) {
+            $this->bookingRepository->update($bookingId, [
+                'supplier_booking_status' => 'manual_review',
+                'manual_review_reason' => 'Ambiguous reconciliation: ' . $reason
+            ]);
+            return $this->jsonResponse($response, [
+                'success' => false,
+                'data' => [
+                    'booking_found' => false,
+                    'outcome_unknown' => true,
+                    'manual_retry_allowed' => false
+                ]
+            ], 409);
+        }
+        return $this->jsonResponse($response, [
+            'success' => true,
+            'data' => [
+                'booking_found' => false,
+                'outcome_unknown' => false,
+                'manual_retry_allowed' => true
+            ]
+        ]);
+    }
+
+    public function getNotifications(Request $request, Response $response): ResponseInterface
+    {
+        $notifications = $this->bookingRepository->getNotifications(50);
+        // Shown live, because stopped workers cannot send this alert themselves
+        $stoppedWorkers = $this->bookingRepository->getStoppedWorkers();
+        return $this->jsonResponse($response, [
+            'success' => true,
+            'data' => $notifications,
+            'stopped_workers' => $stoppedWorkers
+        ]);
+    }
+
+    public function markNotificationRead(Request $request, Response $response, array $args): ResponseInterface
+    {
+        $this->bookingRepository->markNotificationRead((int)$args['id']);
+        return $this->jsonResponse($response, ['success' => true]);
+    }
+
+    public function markAllNotificationsRead(Request $request, Response $response): ResponseInterface
+    {
+        $count = $this->bookingRepository->markAllNotificationsRead();
+        return $this->jsonResponse($response, ['success' => true, 'data' => ['marked_read' => $count]]);
+    }
+
+    private function jsonResponse(Response $response, array $data, int $status = 200): ResponseInterface
+    {
+        $response->getBody()->write(json_encode($data));
+        return $response->withHeader('Content-Type', 'application/json')->withStatus($status);
+    }
+
     /**
      * Get bookings without XS2Event API booking ID
      * GET /admin/bookings/without-api-id
@@ -561,6 +657,7 @@ class BookingManagementController
             'available' => 'Tickets are ready to download',
             'processing' => 'Tickets are being generated. Please check back in a few minutes.',
             'pending' => 'Tickets will be available closer to the event date',
+            'external' => 'Tickets are delivered directly by the event organiser',
             'failed' => 'There was an issue generating tickets. Please contact support.'
         ];
 
@@ -717,18 +814,21 @@ class BookingManagementController
             // Determine new payment status
             $actualRefundAmount = $refundResult['amount'];
             $totalRefunded = ($booking['refund_amount'] ?? 0) + $actualRefundAmount;
-            $isPartialRefund = $totalRefunded < $booking['total_amount'];
+            $isPartialRefund = round($totalRefunded, 2) < round((float)$booking['total_amount'], 2);
             $newPaymentStatus = $isPartialRefund ? 'partially_refunded' : 'refunded';
 
             // Update booking in database
-            $updateSuccess = $this->bookingRepository->updateRefundDetails(
-                $bookingId,
-                $refundResult['refund_id'],
-                $actualRefundAmount,
-                $refundReason,
-                $newPaymentStatus,
-                $adminNotes
-            );
+            try {
+                $updateSuccess = $this->bookingRepository->updateRefundDetails(
+                    $bookingId,
+                    $refundResult['refund_id'],
+                    $refundReason,
+                    $adminNotes
+                );
+                (new RefundRecorder($this->bookingRepository))->recordTotal($bookingId, (float)$totalRefunded);
+            } catch (\Exception $e) {
+                $updateSuccess = false;
+            }
 
             if (!$updateSuccess) {
                 $this->logger->error('Failed to update booking refund details in database', [
@@ -736,7 +836,7 @@ class BookingManagementController
                     'refund_id' => $refundResult['refund_id']
                 ]);
                 // Note: Refund was processed in Stripe, but database update failed
-                // This should be handled manually or with a reconciliation process
+                // Stripe's charge.refunded event records it instead
             }
 
             // Create refund log entry

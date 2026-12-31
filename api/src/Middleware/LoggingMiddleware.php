@@ -13,7 +13,7 @@ use Psr\Log\LoggerInterface;
 class LoggingMiddleware implements MiddlewareInterface
 {
     private LoggerInterface $logger;
-    private array $sensitiveHeaders = ['authorization', 'x-api-key'];
+    private array $sensitiveHeaders = ['authorization', 'x-api-key', 'stripe-signature', 'cookie', 'set-cookie'];
 
     public function __construct(LoggerInterface $logger)
     {
@@ -52,9 +52,8 @@ class LoggingMiddleware implements MiddlewareInterface
         
         $context = [
             'method' => $request->getMethod(),
-            'uri' => (string) $request->getUri(),
+            'path' => $request->getUri()->getPath(),
             'headers' => $headers,
-            'query_params' => $request->getQueryParams(),
         ];
         
         $this->logger->info('Incoming request', $context);

@@ -1,5 +1,5 @@
 // filepath: e:\RondoSportsAdminCopilot\src\pages\Content.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { File, Edit, Save, Image, AlertCircle, Loader, Phone } from 'lucide-react';
 import DOMPurify from 'dompurify';
@@ -10,21 +10,61 @@ import WhyRondoManager from '../components/WhyRondoManager';
 import ContactPageManager from '../components/ContactPageManager';
 import staticPagesService, { type StaticPage } from '../services/staticPagesService';
 import styles from './Content.module.css';
+import howWeWorkStyles from '../../../frontend/src/pages/HowWeWorkPage.module.css';
 
 // Utility function to sanitize HTML content
 const sanitizeHtml = (html: string): string => {
   return DOMPurify.sanitize(html);
 };
 
+const HowWeWorkVisualEditor: React.FC<{
+  content: string;
+  onChange: (content: string) => void;
+}> = ({ content, onChange }) => {
+  const editorRef = useRef<HTMLDivElement>(null);
+  const lastContent = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (editorRef.current && content !== lastContent.current) {
+      editorRef.current.innerHTML = content;
+      lastContent.current = content;
+    }
+  }, [content]);
+
+  return (
+    <div className={`${styles.hwwEditorCanvas} ${howWeWorkStyles.page}`}>
+      <div
+        ref={editorRef}
+        className={styles.hwwEditableContent}
+        contentEditable
+        suppressContentEditableWarning
+        role="textbox"
+        aria-label="How We Work visual editor"
+        aria-multiline="true"
+        onInput={(event) => {
+          lastContent.current = event.currentTarget.innerHTML;
+          onChange(event.currentTarget.innerHTML);
+        }}
+        onClick={(event) => {
+          if (event.target instanceof Element && event.target.closest('a')) {
+            event.preventDefault();
+          }
+        }}
+      />
+    </div>
+  );
+};
+
 const Content: React.FC = () => {
   const [searchParams] = useSearchParams();
   const initialTab = (searchParams.get('tab') as 'pages' | 'banners' | 'whyrondo' | 'contact') || 'pages';
   const [activeTab, setActiveTab] = useState<'pages' | 'banners' | 'whyrondo' | 'contact'>(initialTab);
-  const [selectedPage, setSelectedPage] = useState<'terms' | 'privacy' | 'about' | 'faq'>('terms');
+  const [selectedPage, setSelectedPage] = useState<'terms' | 'privacy' | 'about' | 'faq' | 'how-we-work'>('terms');
   const [isEditing, setIsEditing] = useState(false);
   const [staticPages, setStaticPages] = useState<StaticPage[]>([]);
   const [currentPage, setCurrentPage] = useState<StaticPage | null>(null);
   const [currentContent, setCurrentContent] = useState('');
+  const [howWeWorkEditorMode, setHowWeWorkEditorMode] = useState<'visual' | 'html'>('visual');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -87,9 +127,10 @@ const Content: React.FC = () => {
     }
   };
 
-  const handlePageSelect = (page: 'terms' | 'privacy' | 'about' | 'faq') => {
+  const handlePageSelect = (page: 'terms' | 'privacy' | 'about' | 'faq' | 'how-we-work') => {
     setSelectedPage(page);
     setIsEditing(false);
+    setHowWeWorkEditorMode('visual');
     setError(null);
     setSuccess(null);
     // Reset about image state when switching pages
@@ -103,6 +144,7 @@ const Content: React.FC = () => {
   const handleEditToggle = () => {
     if (!isEditing && currentPage) {
       setCurrentContent(currentPage.content);
+      setHowWeWorkEditorMode('visual');
     }
     setIsEditing(!isEditing);
   };
@@ -255,6 +297,12 @@ const Content: React.FC = () => {
                 >
                   FAQ - Frequently Asked Questions
                 </button>
+                <button
+                  className={`${styles.pageItem} ${selectedPage === 'how-we-work' ? styles.activePage : ''}`}
+                  onClick={() => handlePageSelect('how-we-work')}
+                >
+                  How We Work
+                </button>
               </div>
             )}
           </div>
@@ -278,9 +326,10 @@ const Content: React.FC = () => {
               <h2 className={styles.contentTitle}>
                 {currentPage ? currentPage.title : (
                   selectedPage === 'terms' ? 'Terms & Conditions' :
-                    selectedPage === 'privacy' ? 'Privacy Policy' :
-                      selectedPage === 'about' ? 'About Us' :
-                        'FAQ - Frequently Asked Questions'
+                  selectedPage === 'privacy' ? 'Privacy Policy' :
+                  selectedPage === 'about' ? 'About Us' :
+                  selectedPage === 'faq' ? 'FAQ - Frequently Asked Questions' :
+                    'How We Work'
                 )}
               </h2>
               <button
@@ -311,19 +360,70 @@ const Content: React.FC = () => {
                   <span>Loading content...</span>
                 </div>
               ) : isEditing ? (
-                <div className={styles.wysiwygContainer}>
-                  <RichTextEditor
-                    key={`editor-${selectedPage}`}
-                    content={currentContent || ''}
-                    onChange={handleEditorChange}
-                    placeholder="Start editing page content..."
-                    height={450}
-                    mode="full"
-                  />
-                </div>
+                selectedPage === 'how-we-work' ? (
+                  <div className={styles.htmlEditorContainer}>
+                    <div className={styles.hwwEditorModes} role="group" aria-label="Editor mode">
+                      <button
+                        type="button"
+                        className={howWeWorkEditorMode === 'visual' ? styles.hwwEditorModeActive : ''}
+                        aria-pressed={howWeWorkEditorMode === 'visual'}
+                        onClick={() => setHowWeWorkEditorMode('visual')}
+                      >
+                        Visual editor
+                      </button>
+                      <button
+                        type="button"
+                        className={howWeWorkEditorMode === 'html' ? styles.hwwEditorModeActive : ''}
+                        aria-pressed={howWeWorkEditorMode === 'html'}
+                        onClick={() => setHowWeWorkEditorMode('html')}
+                      >
+                        HTML source
+                      </button>
+                    </div>
+                    {howWeWorkEditorMode === 'visual' ? (
+                      <>
+                        <p className={styles.htmlEditorHint}>
+                          Click and edit text directly. Use HTML source to change links or page markup.
+                        </p>
+                        <HowWeWorkVisualEditor
+                          key="how-we-work-visual"
+                          content={currentContent}
+                          onChange={handleEditorChange}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <label className={styles.htmlEditorLabel} htmlFor="how-we-work-html">
+                          Page content (HTML)
+                        </label>
+                        <p className={styles.htmlEditorHint}>
+                          Keep the existing class names to preserve the supplied responsive design.
+                        </p>
+                        <textarea
+                          id="how-we-work-html"
+                          className={styles.htmlEditor}
+                          value={currentContent}
+                          onChange={(event) => handleEditorChange(event.target.value)}
+                          spellCheck={false}
+                        />
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <div className={styles.wysiwygContainer}>
+                    <RichTextEditor
+                      key={`editor-${selectedPage}`}
+                      content={currentContent || ''}
+                      onChange={handleEditorChange}
+                      placeholder="Start editing page content..."
+                      height={450}
+                      mode="full"
+                    />
+                  </div>
+                )
               ) : (
                 <div
-                  className={`${styles.contentPreview} ${selectedPage === 'privacy' ? styles.privacyContent : ''}`}
+                  className={`${styles.contentPreview} ${selectedPage === 'privacy' ? styles.privacyContent : ''} ${selectedPage === 'how-we-work' ? `${styles.hwwPagePreview} ${howWeWorkStyles.page}` : ''}`}
                   dangerouslySetInnerHTML={{ __html: currentContent || '<p>No content available.</p>' }}
                 />
               )}

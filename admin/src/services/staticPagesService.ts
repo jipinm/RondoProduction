@@ -56,7 +56,6 @@ export interface UpdateStaticPageData {
  */
 class StaticPagesService {
   private readonly API_BASE_URL = import.meta.env.VITE_API_URL;
-  private readonly API_KEY = 'e417f1be53494f5f9fbc5b350b1a5850';
 
   /**
    * Get all static pages (Admin only)
@@ -76,8 +75,7 @@ class StaticPagesService {
         method: 'GET',
         headers: {
           'Authorization': `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-          'X-Api-Key': this.API_KEY
+          'Content-Type': 'application/json'
         }
       });
 
@@ -125,8 +123,7 @@ class StaticPagesService {
         method: 'GET',
         headers: {
           'Authorization': `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-          'X-Api-Key': this.API_KEY
+          'Content-Type': 'application/json'
         }
       });
 
@@ -174,8 +171,7 @@ class StaticPagesService {
         method: 'PUT',
         headers: {
           'Authorization': `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-          'X-Api-Key': this.API_KEY
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify(data)
       });
@@ -224,8 +220,7 @@ class StaticPagesService {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-          'X-Api-Key': this.API_KEY
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify(data)
       });
@@ -274,8 +269,7 @@ class StaticPagesService {
         method: 'DELETE',
         headers: {
           'Authorization': `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-          'X-Api-Key': this.API_KEY
+          'Content-Type': 'application/json'
         }
       });
 
@@ -323,7 +317,6 @@ class StaticPagesService {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${accessToken}`,
-          'X-Api-Key': this.API_KEY
           // No Content-Type – browser sets multipart/form-data with boundary
         },
         body: formData,
@@ -357,8 +350,7 @@ class StaticPagesService {
       const response = await fetch(`${this.API_BASE_URL}/v1/static-pages`, {
         method: 'GET',
         headers: {
-          'Content-Type': 'application/json',
-          'X-Api-Key': this.API_KEY
+          'Content-Type': 'application/json'
         }
       });
 
@@ -386,8 +378,7 @@ class StaticPagesService {
       const response = await fetch(`${this.API_BASE_URL}/v1/static-pages/${key}`, {
         method: 'GET',
         headers: {
-          'Content-Type': 'application/json',
-          'X-Api-Key': this.API_KEY
+          'Content-Type': 'application/json'
         }
       });
 

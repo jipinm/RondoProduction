@@ -5,11 +5,16 @@ Options -Indexes +FollowSymLinks +SymLinksIfOwnerMatch
 RewriteEngine On
 RewriteBase /
 
+# Server logs and PHP settings must never be downloadable
+RewriteRule (^|/)(error_log|php\.ini|\.user\.ini)$ - [F,L,NC]
+
 # ---------------------------------------------------------------------------
 # CORS - dynamic origin matching
 # ---------------------------------------------------------------------------
-SetEnvIf Origin "^https://(www\.)?rondosportstickets\.com$"  CORS_ORIGIN=$0
-SetEnvIf Origin "^https://admin\.rondosportstickets\.com$"   CORS_ORIGIN=$0
+SetEnvIf Origin "^https://(www\.)?rondosportstravel\.com$"   CORS_ORIGIN=$0
+SetEnvIf Origin "^https://admin\.rondosportstravel\.com$"    CORS_ORIGIN=$0
+SetEnvIf Origin "^http://localhost:(5173|5174|5175|5176|5177|5178)$" CORS_ORIGIN=$0
+SetEnvIf Origin "^http://192\.168\.220\.5:5173$" CORS_ORIGIN=$0
 
 # Remove any PHP-set CORS headers first to prevent duplicates. Deliberately
 # does NOT touch Vary here (unlike the original version of this block) —
@@ -17,6 +22,11 @@ SetEnvIf Origin "^https://admin\.rondosportstickets\.com$"   CORS_ORIGIN=$0
 # token on every non-CORS request (plain <img> loads, Cloudflare's own origin
 # fetches, curl, etc. never send a matching Origin header), breaking
 # compression-aware caching for the ~99% of requests that aren't CORS preflight.
+Header onsuccess unset Access-Control-Allow-Origin
+Header onsuccess unset Access-Control-Allow-Credentials
+Header onsuccess unset Access-Control-Allow-Methods
+Header onsuccess unset Access-Control-Allow-Headers
+Header onsuccess unset Access-Control-Max-Age
 Header always unset Access-Control-Allow-Origin
 Header always unset Access-Control-Allow-Credentials
 Header always unset Access-Control-Allow-Methods
@@ -55,6 +65,23 @@ RewriteCond %{HTTP:Authorization} ^(.*)
 RewriteRule .* - [e=HTTP_AUTHORIZATION:%1]
 
 # Handle OPTIONS preflight directly at Apache level (CORS headers already set above)
+RewriteCond %{REQUEST_METHOD} OPTIONS
+RewriteCond %{HTTP_HOST} !^rondoapi\.local$ [NC]
+RewriteCond %{HTTP:Origin} ^http://(localhost:(5173|5174|5175|5176|5177|5178)|192\.168\.220\.5:5173)$ [NC]
+RewriteRule .* - [R=403,L]
+
+RewriteCond %{REQUEST_METHOD} OPTIONS
+RewriteCond %{HTTP_HOST} !^rondoapi\.local$ [NC]
+RewriteCond %{HTTP:Origin} !^$
+RewriteCond %{HTTP:Origin} !^(https://(www\.)?rondosportstravel\.com|https://admin\.rondosportstravel\.com)$ [NC]
+RewriteRule .* - [R=403,L]
+
+RewriteCond %{REQUEST_METHOD} OPTIONS
+RewriteCond %{HTTP_HOST} ^rondoapi\.local$ [NC]
+RewriteCond %{HTTP:Origin} !^$
+RewriteCond %{HTTP:Origin} !^(http://localhost:(5173|5174|5175|5176|5177|5178)|http://192\.168\.220\.5:5173)$ [NC]
+RewriteRule .* - [R=403,L]
+
 RewriteCond %{REQUEST_METHOD} OPTIONS
 RewriteRule .* - [R=204,L]
 

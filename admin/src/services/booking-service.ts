@@ -79,6 +79,47 @@ export interface Booking {
   xs2event_synced_at?: string;
   xs2event_sync_attempts?: number;
   xs2event_last_error?: string;
+  reservation_status?: string;
+  reservation_valid_until?: string;
+  customer_payment_status?: string;
+  supplier_booking_status?: string;
+  ticket_fulfillment_status?: string;
+  manual_review_reason?: string;
+  next_retry_at?: string;
+  refund_status?: string;
+  audit?: {
+    attempts: Array<{
+      operation: string;
+      attempt_number: number;
+      correlation_id: string;
+      started_at: string;
+      finished_at?: string;
+      http_status?: number;
+      outcome_classification: string;
+      retryable: number;
+      sanitized_error?: string;
+    }>;
+    status_history: Array<{
+      dimension: string;
+      old_state?: string;
+      new_state: string;
+      source: string;
+      reason?: string;
+      correlation_id?: string;
+      created_at: string;
+    }>;
+    notifications: Array<{
+      id: number;
+      event_key: string;
+      recipient_channel: string;
+      delivery_state: string;
+      retry_count: number;
+      next_attempt_at?: string;
+      sent_at?: string;
+      read_at?: string;
+      created_at: string;
+    }>;
+  };
   // E-Ticket Fields
   eticket_status?: string;
   eticket_available_date?: string;
@@ -259,8 +300,20 @@ class BookingService {
   /**
    * Sync booking with XS2Event API (manual trigger)
    */
-  async syncWithXS2Event(bookingId: string): Promise<{ success: boolean; message: string; data?: any }> {
-    return apiClient.post(`${this.baseEndpoint}/${bookingId}/sync-xs2event`, {});
+  async syncWithXS2Event(bookingId: string, reason = 'Admin reconciliation and guarded manual recovery'): Promise<{ success: boolean; message: string; data?: any }> {
+    return apiClient.post(`${this.baseEndpoint}/${bookingId}/sync-xs2event`, { reason });
+  }
+
+  async reconcileBooking(bookingId: string, reason: string): Promise<{ success: boolean; data?: any }> {
+    return apiClient.post(`${this.baseEndpoint}/${bookingId}/reconcile`, { reason });
+  }
+
+  async captureAuthorizedPayment(bookingId: string): Promise<{ success: boolean; data?: any }> {
+    return apiClient.post(`/admin/payments/${bookingId}/capture`);
+  }
+
+  async cancelAuthorizedPayment(bookingId: string, reason: string): Promise<{ success: boolean; data?: any }> {
+    return apiClient.post(`/admin/payments/${bookingId}/cancel`, { reason });
   }
   
   /**
